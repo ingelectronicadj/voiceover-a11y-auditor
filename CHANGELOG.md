@@ -2,6 +2,21 @@
 
 Todas las mejoras relevantes de la herramienta de auditoría lineal de accesibilidad con iOS VoiceOver y Xcode se registran en este archivo siguiendo [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/) y [Semantic Versioning](https://semver.org/lang/es/).
 
+## [0.9.0] - 2026-11-19
+
+### Añadido
+- **Veredicto estructurado `findings.json` y limpieza automática de artefactos (`vo_audit/report.py`, `voiceover_audit.py`, `vo_web.py`)**:
+  - Cada corrida y `--rebuild` generan `findings.json` junto a `steps.json` y `report.html` (incluido en `--pack`) con `verdict` (`OK`/`KO` sobre hallazgos nuevos bloqueantes), `strict_verdict`, `raw_verdict`, `active_rules` (`unmapped_steps` frente a `mapped_jira_keys`) y `jira_regression`.
+  - Limpieza automática de `img/*.png` y `video/*.mp4` residuales antes de cada ejecución y al regenerar clips de reglas.
+- **Sonda declarativa `focus_restore_probe` en macOS Web CDP e iOS RWI (`vo_audit/web_client.py`, `vo_audit/rwi.py`, `vo_audit/report.py`)**:
+  - Valida la restauración del foco (WCAG 2.4.3, `VO-FOCUS-001`) al abrir y cerrar modales/drawers (`open_text`/`open_selector` -> `close_text`/`close_selector`/`Escape`), generando capturas con anillo visual de foco, clip `.mp4` automático y tarjeta en `sec-probes`.
+- **Paridad de `otp_web`, `disable_web_security` y log de `eval` en `vo_audit/web_client.py`** con `nvda_audit`, permitiendo reutilizar los mismos perfiles multi-paso en `vo_web.py`.
+- **Ampliación de heurísticas en `vo_audit/rules.py`**: detección bidireccional de paradas duplicadas en `checkbox`/`switch` y etiquetas de acción en español filtradas en vistas `en-*`.
+
+### Corregido
+- **Propagación de `dom_snapshot["probes"]` a `build_report` en `voiceover_audit.py`** para que las sondas RWI de iOS (`loading_probe`, `probe_control`, `focus_restore_probe`) se rendericen y evalúen en `report.html` y `findings.json`.
+- **Resolución del diálogo activo real (`findActiveDialog`) y reintento activo (`retry_sec`) en `click_text` / `click_selector` (`vo_audit/web_client.py`, `vo_audit/rwi.py`)**: ignora popovers vacíos, subárboles `aria-hidden`/`inert` y paneles `DevTools`.
+
 ## [0.8.0] - 2026-11-17
 
 ### Añadido

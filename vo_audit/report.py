@@ -515,6 +515,19 @@ def build_report(
                 steps[0].setdefault("seq_issues", [])
                 if msg_pc not in steps[0]["seq_issues"]:
                     steps[0]["seq_issues"].append(msg_pc)
+            elif ptype == "focus_restore_probe" and not pr.get("restored"):
+                msg_fr = (
+                    "Gestión de foco / Focus Return (WCAG 2.4.3): al cerrar «%s» el foco no regresó al disparador «%s» sino a «%s» (%s)"
+                    % (
+                        (pr.get("dialog_title") or "modal/drawer")[:45],
+                        (pr.get("trigger_label") or "?")[:45],
+                        (pr.get("after_label") or "BODY")[:55],
+                        pr.get("after_selector") or "body",
+                    )
+                )
+                steps[0].setdefault("seq_issues", [])
+                if msg_fr not in steps[0]["seq_issues"]:
+                    steps[0]["seq_issues"].append(msg_fr)
     if isinstance(dom_snapshot, dict):
         spa_fi = (dom_snapshot.get("spaFocusIssue") or "").strip()
         if spa_fi and steps:
@@ -887,6 +900,15 @@ def build_report(
                 rule_to_jkeys.setdefault(rid, []).append(jb["key"])
 
     rule_clips, probe_clips = ({}, {})
+    if enable_clips:
+        vid_cleanup = os.path.join(out_dir, "video")
+        if os.path.isdir(vid_cleanup):
+            for stale_mp4 in os.listdir(vid_cleanup):
+                if stale_mp4.endswith(".mp4") and ("_steps_" in stale_mp4 or stale_mp4.startswith("probe_")):
+                    try:
+                        os.remove(os.path.join(vid_cleanup, stale_mp4))
+                    except OSError:
+                        pass
     if enable_clips and (by_rule or probes):
         from .video import generate_finding_clips
 
@@ -1035,6 +1057,8 @@ def build_report(
 
     # Construir sección opcional de regresión contra bugs Jira (cuando jira_bugs está configurado)
     jira_section_html = ""
+    jira_results = []
+    rule_covered_steps = {}
     n_jira_active = 0
     n_jira_applicable = 0
     cur_scope = (resolved_view.get("scope_tag") or "").lower()
@@ -1068,6 +1092,17 @@ def build_report(
                     for cat_k, cat_v in WCAG_CATALOG.items()
                 ):
                     matched_steps.append(s["i"])
+            for rid_cov in rids:
+                rule_covered_steps.setdefault(rid_cov, set()).update(matched_steps)
+            jira_results.append({
+                "key": jkey,
+                "epic": jb.get("epic", ""),
+                "rule_id": jb.get("rule_id", ""),
+                "summary": jb.get("summary", ""),
+                "applicable": bool(is_applicable),
+                "reproduced": bool(matched_steps),
+                "matched_steps": matched_steps,
+            })
             if matched_steps:
                 n_jira_active += 1
                 st_html = '<span class="state-pill warn">Reproducido (%d paso%s)</span>' % (
@@ -1285,6 +1320,28 @@ def build_report(
                         int(stc.get("option_count") or 0),
                         issue_html,
                         opt_rows,
+                        shots_html,
+                    )
+                )
+            elif ptype == "focus_restore_probe":
+                fr_ok = bool(pr.get("restored"))
+                fr_pill = (
+                    '<span class="state-pill ok">Focus Return OK</span>'
+                    if fr_ok
+                    else '<span class="state-pill warn">Foco no restaurado (WCAG 2.4.3)</span>'
+                )
+                probe_cards.append(
+                    '<div class="rule-card %s"><b>focus_restore_probe</b> · disparador: «%s» (<code>%s</code>) · %s<br>'
+                    "Dialogo: «%s» · cierre: «%s» · foco tras cerrar: «%s» (<code>%s</code>)<br>%s</div>"
+                    % (
+                        "info" if fr_ok else "crit",
+                        html.escape(str(pr.get("trigger_label") or "?")),
+                        html.escape(str(pr.get("trigger_selector") or "?")),
+                        fr_pill,
+                        html.escape(str(pr.get("dialog_title") or "n/d")),
+                        html.escape(str(pr.get("close_label") or "?")),
+                        html.escape(str(pr.get("after_label") or "?")),
+                        html.escape(str(pr.get("after_selector") or "?")),
                         shots_html,
                     )
                 )
@@ -1619,6 +1676,59 @@ qInput.addEventListener('input',applyFilter);
         "cards": "\n".join(cards),
         "tree_rows": "\n".join(tree_rows),
     }
+    active_rules_summary = []
+    for rk in WCAG_ORDER:
+        items = by_rule.get(rk)
+        if not items:
+            continue
+        cat = WCAG_CATALOG[rk]
+        wmeta = resolve_wcag_meta(cat["criterion"])
+        sev_cls, sev_lbl = cat["sev"]
+        step_nums = sorted({i for i, _ in items})
+        covered = rule_covered_steps.get(cat["rule_id"], set())
+        unmapped_steps = [n for n in step_nums if n not in covered]
+        uniq_msgs = []
+        for _, msg in items:
+            if msg not in uniq_msgs:
+                uniq_msgs.append(msg)
+        active_rules_summary.append({
+            "rule_id": cat["rule_id"],
+            "category": rk,
+            "criterion": cat["criterion"],
+            "level": wmeta["level"],
+            "severity": sev_cls,
+            "severity_label": sev_lbl,
+            "steps": step_nums,
+            "mapped_jira_keys": rule_to_jkeys.get(cat["rule_id"], []),
+            "unmapped_steps": unmapped_steps,
+            "is_new": bool(unmapped_steps),
+            "clip": rule_clips.get(rk, ""),
+            "messages": uniq_msgs,
+        })
+    new_rules = [r for r in active_rules_summary if r["is_new"]]
+    new_blocking = [r for r in new_rules if r["severity"] in ("crit", "med")]
+    findings_doc = {
+        "version": VERSION,
+        "verdict": "KO" if new_blocking else "OK",
+        "strict_verdict": "KO" if new_rules else "OK",
+        "raw_verdict": "KO" if active_rules_summary else "OK",
+        "meta": meta,
+        "view_info": resolved_view,
+        "counts": {
+            "steps": len(steps),
+            "active_rules": len(active_rules_summary),
+            "new_rules": len(new_rules),
+            "new_blocking_rules": len(new_blocking),
+            "mapped_jira_reproduced": n_jira_active,
+            "total_issues": len(all_issues),
+        },
+        "live_video": live_video_rel or "",
+        "active_rules": active_rules_summary,
+        "jira_regression": jira_results,
+        "probes": probes or [],
+    }
+    with open(os.path.join(out_dir, "findings.json"), "w", encoding="utf-8") as jf:
+        json.dump(findings_doc, jf, ensure_ascii=False, indent=2)
     path = os.path.join(out_dir, "report.html")
     with open(path, "w", encoding="utf-8") as f:
         f.write(doc)
@@ -1848,6 +1958,8 @@ def build_suite_index(out_dirs, suite_dir=None, zip_path=None, suite_title=None)
                 shutil.copy2(os.path.join(d, "report.html"), os.path.join(dst_d, "report.html"))
                 if os.path.exists(os.path.join(d, "steps.json")):
                     shutil.copy2(os.path.join(d, "steps.json"), os.path.join(dst_d, "steps.json"))
+                if os.path.exists(os.path.join(d, "findings.json")):
+                    shutil.copy2(os.path.join(d, "findings.json"), os.path.join(dst_d, "findings.json"))
                 img_src = os.path.join(d, "img")
                 if os.path.isdir(img_src):
                     for fn in sorted(os.listdir(img_src)):

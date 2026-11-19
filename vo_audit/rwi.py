@@ -344,15 +344,19 @@ def _build_steps_js(cdp_steps, network_overrides=None):
             )
         elif st.get("click_text"):
             txt = json.dumps(st["click_text"])
+            hint = json.dumps(st.get("within_dialog_text") or "")
             lines.append(
-                "{ const needle = %s.toLowerCase(); "
-                "const openDlg = Array.from(document.querySelectorAll('[role=\"dialog\"]')).find(d => d.getBoundingClientRect().width > 50); "
-                "const root = openDlg || document.querySelector('main') || document.body; "
+                "{ const needle = %s.toLowerCase(); const hint = %s.toLowerCase(); "
+                "const dlgs = Array.from(document.querySelectorAll('[role=\"dialog\"], [role=\"alertdialog\"], [data-testid=\"modal-container\"], [data-testid=\"drawer\"]')).filter(d => { "
+                "const r = d.getBoundingClientRect(); return r.width > 50 && r.height > 50 && d.getAttribute('aria-hidden') !== 'true' && !!d.querySelector('button, a, input, [role=\"button\"], [role=\"radio\"], [role=\"option\"], h1, h2, h3'); }); "
+                "const openDlg = hint ? (dlgs.filter(d => (d.innerText || '').toLowerCase().includes(hint)).pop() || null) : (dlgs.length ? dlgs[dlgs.length - 1] : null); "
+                "const roots = hint ? (openDlg ? [openDlg] : []) : (openDlg ? [openDlg, document.querySelector('main') || document.body] : [document.querySelector('main') || document.body]); "
+                "let _clicked = false; for (const root of roots) { if (_clicked) break; "
                 "const cands = Array.from(root.querySelectorAll('a, button, [role=\"tab\"], [role=\"button\"], label, [data-testid=\"selector-row\"], p, span')); "
                 "for (const el of cands) { const t = ((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '')).trim().toLowerCase(); "
                 "if (t === needle || t.includes(needle)) { let target = el.closest('a, button, [role=\"button\"], [role=\"tab\"], [role=\"combobox\"], [data-testid=\"selector-row\"]'); "
                 "if (!target && el.tagName === 'LABEL') target = (el.htmlFor && document.getElementById(el.htmlFor)) || (el.id && root.querySelector('[aria-labelledby~=\"' + el.id + '\"]')); "
-                "(target || el).click(); break; } } }" % txt
+                "(target || el).click(); _clicked = true; break; } } } }" % (txt, hint)
             )
         elif st.get("type_selector"):
             sel = json.dumps(st["type_selector"])
@@ -405,6 +409,38 @@ def _build_steps_js(cdp_steps, network_overrides=None):
                 "const _pr = { type: 'probe_control', control: %s, screenshots: [], structure: dump }; "
                 "if (emptyDayCells > 0) _pr.potential_issue = 'Grid padding cells announce \"' + emptyDayCells + 'x empty day\" via aria-label (WCAG 4.1.2: decorative cells should be empty or aria-hidden)'; "
                 "__vo_probes.push(_pr); }" % (lbl, w_ms, lbl)
+            )
+        if st.get("focus_restore_probe"):
+            fr_cfg = st["focus_restore_probe"] if isinstance(st["focus_restore_probe"], dict) else {"open_text": str(st["focus_restore_probe"])}
+            w_open = int(fr_cfg.get("wait_open_ms", 1400))
+            w_close = int(fr_cfg.get("wait_close_ms", 900))
+            lines.append(
+                "{ const cfg = %s; document.querySelectorAll('[data-focus-probe-trigger]').forEach(e => e.removeAttribute('data-focus-probe-trigger')); "
+                "let trig = cfg.open_selector ? document.querySelector(cfg.open_selector) : null; "
+                "if (!trig && cfg.open_text) { const needle = String(cfg.open_text).toLowerCase(); const root = document.querySelector('main') || document.body; "
+                "for (const el of root.querySelectorAll('a, button, [role=\"button\"], [role=\"combobox\"], [data-testid=\"selector-row\"], label, span, p')) { "
+                "const t = ((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '')).trim().toLowerCase(); "
+                "if (t === needle || t.includes(needle)) { trig = el.closest('a, button, [role=\"button\"], [role=\"combobox\"], [data-testid=\"selector-row\"]') || el; break; } } } "
+                "if (trig) { trig.setAttribute('data-focus-probe-trigger', '1'); trig.focus(); "
+                "const trigLbl = (trig.getAttribute('aria-label') || trig.innerText || '').replace(/\\s+/g, ' ').trim(); "
+                "const trigSel = trig.tagName.toLowerCase() + (trig.id ? '#' + trig.id : '') + (trig.getAttribute('data-testid') ? '[data-testid=\"' + trig.getAttribute('data-testid') + '\"]' : ''); "
+                "trig.click(); await new Promise(r => setTimeout(r, %d)); "
+                "const dlgs = Array.from(document.querySelectorAll('[role=\"dialog\"], [role=\"alertdialog\"], [data-testid=\"modal-container\"], [data-testid=\"drawer\"]')).filter(d => { const r = d.getBoundingClientRect(); return r.width > 50 && r.height > 50 && !!d.querySelector('button, a, input, [role=\"button\"], h1, h2, h3'); }); "
+                "const dlg = dlgs.length ? dlgs[dlgs.length - 1] : null; const root = dlg || document; "
+                "const h = dlg ? dlg.querySelector('h1, h2, h3, [role=\"heading\"]') : null; const dlgTitle = h ? (h.innerText || '').replace(/\\s+/g, ' ').trim() : 'Dialog'; "
+                "let cb = cfg.close_selector ? root.querySelector(cfg.close_selector) : null; "
+                "if (!cb && cfg.close_text) { const n = String(cfg.close_text).toLowerCase(); cb = Array.from(root.querySelectorAll('button, [role=\"button\"]')).find(b => ((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || '')).toLowerCase().includes(n)); } "
+                "if (!cb) cb = root.querySelector('[data-testid=\"close-button\"], button[aria-label*=\"Close\" i], button[aria-label*=\"Cerrar\" i]'); "
+                "let clbl = 'none'; if (cb) { clbl = (cb.getAttribute('aria-label') || cb.innerText || 'Close').replace(/\\s+/g, ' ').trim(); cb.focus(); cb.click(); } "
+                "await new Promise(r => setTimeout(r, %d)); const ae = document.activeElement; "
+                "const restored = !!(ae && (ae === trig || trig.contains(ae) || ae.contains(trig))); "
+                "let afterLabel = 'BODY (foco perdido)'; let afterSel = 'body'; "
+                "if (ae && ae !== document.body && ae !== document.documentElement) { "
+                "afterLabel = (ae.getAttribute('aria-label') || ae.innerText || ae.tagName || '').replace(/\\s+/g, ' ').trim().slice(0, 80); "
+                "afterSel = ae.tagName.toLowerCase() + (ae.id ? '#' + ae.id : '') + (ae.getAttribute('data-testid') ? '[data-testid=\"' + ae.getAttribute('data-testid') + '\"]' : ''); } "
+                "trig.removeAttribute('data-focus-probe-trigger'); "
+                "__vo_probes.push({ type: 'focus_restore_probe', trigger_label: trigLbl, trigger_selector: trigSel, dialog_title: dlgTitle, close_label: clbl, after_label: afterLabel, after_selector: afterSel, restored, screenshots: [] }); } }"
+                % (json.dumps(fr_cfg), w_open, w_close)
             )
     return "\n  ".join(lines)
 

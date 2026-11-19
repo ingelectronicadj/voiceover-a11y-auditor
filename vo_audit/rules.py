@@ -139,7 +139,7 @@ def text_a11y_issues(text, expected_locale="es"):
             % text[:80]
         )
     elif exp_en and re.search(
-        r"\b(en el complejo ecosistema|en el actual ecosistema|descripci[oó]n corta|pendiente del equipo|trading volumen)\b",
+        r"\b(en el complejo ecosistema|en el actual ecosistema|descripci[oó]n corta|pendiente del equipo|trading volumen|descargar:|desplazar hacia (?:abajo|arriba)|cerrar modal|seleccionar cuenta|aceptar y continuar)\b",
         text.lower(),
     ):
         issues.append(
@@ -328,18 +328,21 @@ def analyze_sequence_issues(steps):
         cur_s = steps[idx]
         u1 = (prev_s.get("utterance") or "").strip().lower()
         u2 = (cur_s.get("utterance") or "").strip().lower()
-        is_radio_u2 = bool(re.search(r"\b(radio|bot[oó]n de opci[oó]n|toggle|conmutador|activar/desactivar)\b", u2))
-        is_radio_u1 = bool(re.search(r"\b(radio|bot[oó]n de opci[oó]n|toggle|conmutador|activar/desactivar)\b", u1))
+        is_radio_u2 = bool(re.search(r"\b(radio|bot[oó]n de opci[oó]n|toggle|conmutador|activar/desactivar|checkbox|check box|casilla|switch|interruptor)\b", u2))
+        is_radio_u1 = bool(re.search(r"\b(radio|bot[oó]n de opci[oó]n|toggle|conmutador|activar/desactivar|checkbox|check box|casilla|switch|interruptor)\b", u1))
         u1_core = re.sub(r",\s*(texto est[aá]tico|static text)\s*$", "", u1)
         u1_core = re.sub(r"^[€$£\s\xa0]+", "", u1_core).strip()
+        u2_core = re.sub(r",\s*(texto est[aá]tico|static text)\s*$", "", u2)
+        u2_core = re.sub(r"^[€$£\s\xa0]+", "", u2_core).strip().replace("\xa0", " ")
         u2_norm = u2.replace("\xa0", " ")
+        u1_norm = u1.replace("\xa0", " ")
         u1_core = u1_core.replace("\xa0", " ")
         if u1_core and is_radio_u2 and not is_radio_u1 and u1_core in u2_norm:
             if idx >= 2:
                 prev2_u = (steps[idx - 2].get("utterance") or "").strip().lower()
                 prev2_core = re.sub(r",\s*(texto est[aá]tico|static text)\s*$", "", prev2_u)
                 prev2_core = re.sub(r"^[€$£\s\xa0]+", "", prev2_core).strip().replace("\xa0", " ")
-                if prev2_core and not re.search(r"\b(radio|bot[oó]n de opci[oó]n|toggle|activar/desactivar)\b", prev2_u) and prev2_core in u2_norm:
+                if prev2_core and not re.search(r"\b(radio|bot[oó]n de opci[oó]n|toggle|activar/desactivar|checkbox|check box|casilla|switch|interruptor)\b", prev2_u) and prev2_core in u2_norm:
                     cur_s.setdefault("seq_issues", []).append(
                         "Contenedor fusionado (WCAG 1.3.2 / 4.1.2): tarjeta selectora genera 3 paradas separadas en VoiceOver («%s» -> «%s» -> «%s»)"
                         % (
@@ -352,6 +355,11 @@ def analyze_sequence_issues(steps):
             cur_s.setdefault("seq_issues", []).append(
                 "Contenedor fusionado (WCAG 1.3.2 / 4.1.2): píldora o tarjeta de selección genera paradas duplicadas en VoiceOver (primero texto estático «%s» y luego el control «%s»)"
                 % ((prev_s.get("utterance") or "")[:30], (cur_s.get("utterance") or "")[:55])
+            )
+        elif u2_core and len(u2_core) >= 2 and is_radio_u1 and not is_radio_u2 and u2_core in u1_norm:
+            cur_s.setdefault("seq_issues", []).append(
+                "Contenedor fusionado (WCAG 1.3.2 / 4.1.2): píldora o casilla genera paradas duplicadas en VoiceOver (primero el control «%s» y luego su etiqueta estática «%s» sin aria-hidden)"
+                % ((prev_s.get("utterance") or "")[:55], (cur_s.get("utterance") or "")[:30])
             )
         b1 = prev_s.get("box")
         b2 = cur_s.get("box")

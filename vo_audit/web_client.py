@@ -275,33 +275,60 @@ async function finishLoadingProbe(page, st, outDir) {
   return probe;
 }
 
+const FIND_ACTIVE_DIALOG_FN = `
+function findActiveDialog(hintText) {
+  const dlgs = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [data-testid="modal-container"], [data-testid="drawer"]')).filter(d => {
+    let cur = d;
+    while (cur && cur !== document.body) {
+      if (cur.getAttribute?.('aria-hidden') === 'true' || cur.hasAttribute?.('inert')) return false;
+      if (cur.getAttribute?.('data-testid')?.startsWith('DevTools')) return false;
+      const cs = window.getComputedStyle(cur);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false;
+      cur = cur.parentElement;
+    }
+    const r = d.getBoundingClientRect();
+    if (r.width <= 50 || r.height <= 50) return false;
+    return !!d.querySelector('button, a, input, select, textarea, [role="button"], [role="radio"], [role="option"], [role="combobox"], h1, h2, h3');
+  });
+  if (!dlgs.length) return null;
+  if (hintText) {
+    const h = String(hintText).toLowerCase();
+    const byHint = dlgs.filter(d => ((d.innerText || '') + ' ' + (d.getAttribute('aria-label') || '')).toLowerCase().includes(h));
+    if (byHint.length) return byHint[byHint.length - 1];
+  }
+  return dlgs[dlgs.length - 1];
+}
+`;
+
 async function runControlProbe(page, st, outDir) {
   const label = st.probe_control;
   const pngName = st.png_name || 'control_probe';
-  await page.evaluate((txt) => {
+  await page.evaluate(new Function('txt', 'hint', FIND_ACTIVE_DIALOG_FN + `
     const needle = txt.toLowerCase();
-    const openDlg = Array.from(document.querySelectorAll('[role="dialog"]')).find(d => d.getBoundingClientRect().width > 50);
-    const searchRoot = openDlg || document.querySelector('main') || document.body;
-    const cands = Array.from(searchRoot.querySelectorAll('a, button, [role="tab"], [role="button"], label, [data-testid="selector-row"], p, span'));
-    for (const el of cands) {
-      const t = ((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '')).trim().toLowerCase();
-      if (t === needle || t.includes(needle)) {
-        let target = el.closest('a, button, [role="button"], [role="tab"], [role="combobox"], [data-testid="selector-row"]');
-        if (!target && el.tagName === 'LABEL') {
-          target = (el.htmlFor && document.getElementById(el.htmlFor))
-            || (el.id && searchRoot.querySelector('[aria-labelledby~="' + el.id + '"]'));
+    const openDlg = findActiveDialog(hint);
+    const roots = openDlg ? [openDlg, document.querySelector('main') || document.body] : [document.querySelector('main') || document.body];
+    for (const searchRoot of roots) {
+      const cands = Array.from(searchRoot.querySelectorAll('a, button, [role="tab"], [role="button"], label, [data-testid="selector-row"], p, span'));
+      for (const el of cands) {
+        const t = ((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '')).trim().toLowerCase();
+        if (t === needle || t.includes(needle)) {
+          let target = el.closest('a, button, [role="button"], [role="tab"], [role="combobox"], [data-testid="selector-row"]');
+          if (!target && el.tagName === 'LABEL') {
+            target = (el.htmlFor && document.getElementById(el.htmlFor))
+              || (el.id && searchRoot.querySelector('[aria-labelledby~="' + el.id + '"]'));
+          }
+          (target || el).click();
+          return true;
         }
-        (target || el).click();
-        return true;
       }
     }
     return false;
-  }, label).catch(() => {});
+  `), label, st.within_dialog_text || '').catch(() => {});
   await sleep(Math.round((st.wait_sec || 2.5) * 1000));
   const p = path.join(outDir, 'img', pngName + '.png');
   await page.screenshot({ path: p }).catch(() => {});
-  const dump = await page.evaluate(() => {
-    const dlg = document.querySelector('[role="dialog"]');
+  const dump = await page.evaluate(new Function('hint', FIND_ACTIVE_DIALOG_FN + `
+    const dlg = findActiveDialog(hint);
     let root = dlg || document;
     let listbox = root.querySelector('[role="listbox"], [role="radiogroup"], [role="menu"], [role="grid"], [role="tree"]');
     if (!listbox && dlg) {
@@ -327,13 +354,140 @@ async function runControlProbe(page, st, outDir) {
       options: opts,
       empty_day_cells: emptyDayCells
     };
-  }).catch(e => ({ error: String(e) }));
+  `), st.within_dialog_text || '').catch(e => ({ error: String(e) }));
   const probe = { type: 'probe_control', control: label, screenshots: [pngName + '.png'], structure: dump };
   if (dump && dump.empty_day_cells > 0) {
     probe.potential_issue = 'Grid padding cells announce "' + dump.empty_day_cells + 'x empty day" via aria-label (WCAG 4.1.2: decorative cells should be empty or aria-hidden)';
   }
   console.log('      [probe_control] "' + label + '" -> ' + pngName + '.png' + (dump.container_role ? ' (' + dump.container_role + ', ' + dump.option_count + ' nodos)' : ''));
   return probe;
+}
+
+async function runFocusRestoreProbe(page, st, outDir) {
+  const rawCfg = typeof st.focus_restore_probe === 'string'
+    ? { open_text: st.focus_restore_probe }
+    : (st.focus_restore_probe || {});
+  const pngBase = rawCfg.png_name || 'focus_restore';
+  const waitOpenMs = rawCfg.wait_open_ms || 1400;
+  const waitCloseMs = rawCfg.wait_close_ms || 900;
+  const shots = [];
+
+  const trigInfo = await page.evaluate(new Function('cfg', FIND_ACTIVE_DIALOG_FN + `
+    document.querySelectorAll('[data-focus-probe-trigger]').forEach(e => e.removeAttribute('data-focus-probe-trigger'));
+    let trig = cfg.open_selector ? document.querySelector(cfg.open_selector) : null;
+    if (!trig && cfg.open_text) {
+      const needle = String(cfg.open_text).toLowerCase();
+      const root = document.querySelector('main') || document.body;
+      const cands = Array.from(root.querySelectorAll('a, button, [role="button"], [role="combobox"], [data-testid="selector-row"], label, span, p'));
+      for (const el of cands) {
+        const t = ((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '')).trim().toLowerCase();
+        if (t === needle || t.includes(needle)) {
+          trig = el.closest('a, button, [role="button"], [role="combobox"], [data-testid="selector-row"]') || el;
+          break;
+        }
+      }
+    }
+    if (!trig) return null;
+    trig.setAttribute('data-focus-probe-trigger', '1');
+    trig.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+    trig.focus();
+    const r = trig.getBoundingClientRect();
+    let ring = document.getElementById('__focus_probe_ring__');
+    if (!ring) { ring = document.createElement('div'); ring.id = '__focus_probe_ring__'; document.body.appendChild(ring); }
+    ring.style.cssText = 'position:fixed;left:' + Math.max(2, r.left - 3) + 'px;top:' + Math.max(2, r.top - 3) + 'px;width:' + Math.max(18, r.width + 6) + 'px;height:' + Math.max(18, r.height + 6) + 'px;border:3px solid #0284c7;border-radius:6px;pointer-events:none;z-index:2147483646';
+    const lbl = (trig.getAttribute('aria-label') || trig.innerText || '').replace(/\\s+/g, ' ').trim();
+    const sel = trig.tagName.toLowerCase() + (trig.id ? '#' + trig.id : '') + (trig.getAttribute('data-testid') ? '[data-testid="' + trig.getAttribute('data-testid') + '"]' : '');
+    return { label: lbl, selector: sel };
+  `), rawCfg).catch(() => null);
+
+  if (!trigInfo) {
+    console.log('      [WARN] focus_restore_probe no encontro disparador: ' + JSON.stringify(rawCfg));
+    return { type: 'focus_restore_probe', trigger_label: rawCfg.open_text || rawCfg.open_selector || '?', restored: false, error: 'trigger_not_found', screenshots: [] };
+  }
+  const s1 = pngBase + '_1_trigger.png';
+  await page.screenshot({ path: path.join(outDir, 'img', s1) }).catch(() => {});
+  shots.push(s1);
+
+  await page.evaluate(() => {
+    document.getElementById('__focus_probe_ring__')?.remove();
+    const t = document.querySelector('[data-focus-probe-trigger="1"]');
+    if (t) t.click();
+  }).catch(() => {});
+  await sleep(waitOpenMs);
+
+  const openInfo = await page.evaluate(new Function('hint', FIND_ACTIVE_DIALOG_FN + `
+    const dlg = findActiveDialog(hint);
+    if (!dlg) return { opened: false, title: '', closeLabel: '' };
+    const h = dlg.querySelector('h1, h2, h3, [role="heading"]');
+    return { opened: true, title: h ? (h.innerText || '').replace(/\\s+/g, ' ').trim() : 'Dialog' };
+  `), rawCfg.within_dialog_text || '').catch(() => ({ opened: false, title: '' }));
+
+  const s2 = pngBase + '_2_open.png';
+  await page.screenshot({ path: path.join(outDir, 'img', s2) }).catch(() => {});
+  shots.push(s2);
+
+  const closeLbl = await page.evaluate(new Function('cfg', FIND_ACTIVE_DIALOG_FN + `
+    const dlg = findActiveDialog(cfg.within_dialog_text || '');
+    const root = dlg || document;
+    let cb = cfg.close_selector ? root.querySelector(cfg.close_selector) : null;
+    if (!cb && cfg.close_text) {
+      const n = String(cfg.close_text).toLowerCase();
+      cb = Array.from(root.querySelectorAll('button, [role="button"]')).find(b => ((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || '')).toLowerCase().includes(n));
+    }
+    if (!cb) {
+      cb = root.querySelector('[data-testid="close-button"], button[aria-label*="Close" i], button[aria-label*="Cerrar" i]')
+        || Array.from(root.querySelectorAll('button, [role="button"]')).find(b => /^(close|cerrar|cancel|cancelar)$/i.test(((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || '')).trim()));
+    }
+    if (!cb) return null;
+    const lbl = (cb.getAttribute('aria-label') || cb.innerText || 'Close').replace(/\\s+/g, ' ').trim();
+    cb.focus();
+    cb.click();
+    return lbl;
+  `), rawCfg).catch(() => null);
+  if (!closeLbl) {
+    await page.keyboard.press('Escape').catch(() => {});
+  }
+  await sleep(waitCloseMs);
+
+  const afterInfo = await page.evaluate(() => {
+    const trig = document.querySelector('[data-focus-probe-trigger="1"]');
+    const ae = document.activeElement;
+    const restored = !!(trig && ae && (ae === trig || trig.contains(ae) || ae.contains(trig)));
+    let afterLabel = 'BODY (foco perdido)';
+    let afterSel = 'body';
+    if (ae && ae !== document.body && ae !== document.documentElement) {
+      afterLabel = (ae.getAttribute('aria-label') || ae.innerText || ae.tagName || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+      afterSel = ae.tagName.toLowerCase() + (ae.id ? '#' + ae.id : '') + (ae.getAttribute('data-testid') ? '[data-testid="' + ae.getAttribute('data-testid') + '"]' : '');
+      const r = ae.getBoundingClientRect();
+      if (r.width > 1 && r.height > 1) {
+        let ring = document.getElementById('__focus_probe_ring__');
+        if (!ring) { ring = document.createElement('div'); ring.id = '__focus_probe_ring__'; document.body.appendChild(ring); }
+        ring.style.cssText = 'position:fixed;left:' + Math.max(2, r.left - 3) + 'px;top:' + Math.max(2, r.top - 3) + 'px;width:' + Math.max(18, r.width + 6) + 'px;height:' + Math.max(18, r.height + 6) + 'px;border:3px solid ' + (restored ? '#22c55e' : '#ef4444') + ';border-radius:6px;pointer-events:none;z-index:2147483646';
+      }
+    }
+    if (trig) trig.removeAttribute('data-focus-probe-trigger');
+    return { restored, afterLabel, afterSel };
+  }).catch(() => ({ restored: false, afterLabel: 'error', afterSel: '?' }));
+
+  const s3 = pngBase + '_3_after_close.png';
+  await page.screenshot({ path: path.join(outDir, 'img', s3) }).catch(() => {});
+  shots.push(s3);
+  await page.evaluate(() => document.getElementById('__focus_probe_ring__')?.remove()).catch(() => {});
+
+  const res = {
+    type: 'focus_restore_probe',
+    trigger_label: trigInfo.label,
+    trigger_selector: trigInfo.selector,
+    dialog_opened: !!openInfo.opened,
+    dialog_title: openInfo.title || '',
+    close_label: closeLbl || 'Escape',
+    after_label: afterInfo.afterLabel,
+    after_selector: afterInfo.afterSel,
+    restored: !!afterInfo.restored,
+    screenshots: shots
+  };
+  console.log('      [focus_restore_probe] "' + trigInfo.label + '" -> ' + (res.restored ? 'OK' : ('KO (quedo en ' + res.after_selector + ' "' + res.after_label + '")')));
+  return res;
 }
 
 async function runViewSteps(page, steps, outDir) {
@@ -389,33 +543,52 @@ async function runViewSteps(page, steps, outDir) {
     }
     if (st.click || st.click_selector) {
       const sel = st.click || st.click_selector;
-      const clicked = await page.evaluate((s) => {
-        const el = document.querySelector(s);
-        if (el) { el.click(); return true; }
-        return false;
-      }, sel).catch(() => false);
+      const retryMs = Math.round((st.retry_sec !== undefined ? st.retry_sec : 5) * 1000);
+      const tClick = Date.now();
+      let clicked = false;
+      do {
+        clicked = await page.evaluate(new Function('s', 'hint', FIND_ACTIVE_DIALOG_FN + `
+          const root = hint ? (findActiveDialog(hint) || document) : document;
+          const el = root.querySelector(s);
+          if (el) { el.click(); return true; }
+          return false;
+        `), sel, st.within_dialog_text || '').catch(() => false);
+        if (clicked || Date.now() - tClick >= retryMs) break;
+        await sleep(450);
+      } while (true);
       if (!clicked) console.log('      [WARN] click_selector no encontrado: "' + sel + '"');
     }
     if (st.click_text) {
-      const clickedText = await page.evaluate((txt) => {
-        const needle = txt.toLowerCase();
-        const openDlg = Array.from(document.querySelectorAll('[role="dialog"]')).find(d => d.getBoundingClientRect().width > 50);
-        const searchRoot = openDlg || document.querySelector('main') || document.body;
-        const cands = Array.from(searchRoot.querySelectorAll('a, button, [role="tab"], [role="button"], label, [data-testid="selector-row"], p, span'));
-        for (const el of cands) {
-          const t = ((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '')).trim().toLowerCase();
-          if (t === needle || t.includes(needle)) {
-            let target = el.closest('a, button, [role="button"], [role="tab"], [role="combobox"], [data-testid="selector-row"]');
-            if (!target && el.tagName === 'LABEL') {
-              target = (el.htmlFor && document.getElementById(el.htmlFor))
-                || (el.id && searchRoot.querySelector('[aria-labelledby~="' + el.id + '"]'));
+      const retryMs = Math.round((st.retry_sec !== undefined ? st.retry_sec : 5) * 1000);
+      const tClick = Date.now();
+      let clickedText = false;
+      do {
+        clickedText = await page.evaluate(new Function('txt', 'hint', FIND_ACTIVE_DIALOG_FN + `
+          const needle = txt.toLowerCase();
+          const openDlg = findActiveDialog(hint);
+          const roots = hint
+            ? (openDlg ? [openDlg] : [])
+            : (openDlg ? [openDlg, document.querySelector('main') || document.body] : [document.querySelector('main') || document.body]);
+          for (const searchRoot of roots) {
+            const cands = Array.from(searchRoot.querySelectorAll('a, button, [role="tab"], [role="button"], label, [data-testid="selector-row"], p, span'));
+            for (const el of cands) {
+              const t = ((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '')).trim().toLowerCase();
+              if (t === needle || t.includes(needle)) {
+                let target = el.closest('a, button, [role="button"], [role="tab"], [role="combobox"], [data-testid="selector-row"]');
+                if (!target && el.tagName === 'LABEL') {
+                  target = (el.htmlFor && document.getElementById(el.htmlFor))
+                    || (el.id && searchRoot.querySelector('[aria-labelledby~="' + el.id + '"]'));
+                }
+                (target || el).click();
+                return true;
+              }
             }
-            (target || el).click();
-            return true;
           }
-        }
-        return false;
-      }, st.click_text).catch(() => false);
+          return false;
+        `), st.click_text, st.within_dialog_text || '').catch(() => false);
+        if (clickedText || Date.now() - tClick >= retryMs) break;
+        await sleep(450);
+      } while (true);
       if (!clickedText) console.log('      [WARN] click_text no encontrado: "' + st.click_text + '"');
     }
     if (st.type_selector) {
@@ -432,7 +605,69 @@ async function runViewSteps(page, steps, outDir) {
       await page.type(st.type_selector, String(st.text || ''), { delay: 18 }).catch(() => {});
     }
     if (st.eval) {
-      await page.evaluate(st.eval).catch(() => {});
+      const evalRes = await page.evaluate(st.eval).catch((e) => 'EVAL_ERR:' + String(e && e.message || e));
+      if (evalRes !== undefined) console.log('      [eval] -> ' + JSON.stringify(evalRes));
+    }
+    if (st.otp_web) {
+      const cfg = st.otp_web;
+      const fetchTopOtp = async () => {
+        try {
+          const res = await fetch(cfg.url, { cache: 'no-store' });
+          const html = await res.text();
+          const rows = [...html.matchAll(/<tr class="table-row">([\s\S]*?)<\/tr>/g)];
+          for (const r of rows) {
+            const otpM = r[1].match(/data-label="OTP">\s*([A-Z0-9]+)/);
+            const dateM = r[1].match(/data-label="Date">\s*([^<]+)/);
+            if (otpM && dateM) return { otp: otpM[1].trim(), date: dateM[1].trim() };
+          }
+        } catch (e) {}
+        return null;
+      };
+      const inputSel = cfg.input_selector || 'input';
+      for (let i = 0; i < 40; i++) {
+        const ok = await page.$(inputSel).then(h => !!h).catch(() => false);
+        if (ok) break;
+        await sleep(500);
+      }
+      const before = await fetchTopOtp();
+      if (cfg.request_new_code) {
+        let clicked = false;
+        for (let i = 0; i < 90 && !clicked; i++) {
+          clicked = await page.evaluate(() => {
+            const els = [...document.querySelectorAll('button, a, [role="button"], span, p')];
+            const req = els.find(e => {
+              const t = (e.innerText || '').trim();
+              return /request a new code/i.test(t) && !/in \d+ second/i.test(t) && t.length < 60;
+            });
+            if (req && req.getBoundingClientRect().width > 0) { req.click(); return true; }
+            return false;
+          }).catch(() => false);
+          if (!clicked) await sleep(1000);
+        }
+        console.log('      [otp_web] request_new_code click=' + clicked);
+      }
+      const t0 = cfg.request_new_code ? Date.now() - 5000 : Date.now() - (cfg.fresh_ms || 240000);
+      let top = null;
+      for (let i = 0; i < (cfg.poll_count || 40); i++) {
+        await sleep(1200);
+        top = await fetchTopOtp();
+        if (top && Date.parse(top.date) > t0) break;
+        if (top && before && top.otp !== before.otp) break;
+        top = null;
+      }
+      if (top) {
+        await page.evaluate((sel, otp) => {
+          const el = document.querySelector(sel);
+          if (!el) return;
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+          setter.call(el, otp);
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        }, inputSel, top.otp).catch(() => {});
+        console.log('      [otp_web] TYPED [REDACTED len=' + top.otp.length + '] @' + top.date);
+      } else {
+        console.log('      [otp_web] OTP_NOT_FOUND has_before=' + Boolean(before));
+      }
     }
     await sleep(Math.round((st.wait_sec || 2.0) * 1000));
     if (st.loading_probe) {
@@ -440,6 +675,9 @@ async function runViewSteps(page, steps, outDir) {
     }
     if (st.probe_control) {
       probes.push(await runControlProbe(page, st, outDir));
+    }
+    if (st.focus_restore_probe) {
+      probes.push(await runFocusRestoreProbe(page, st, outDir));
     }
     if (st.click_text && /^(next|confirm|back|continue|read documentation)$/i.test(st.click_text.trim())) {
       const fCheck = await page.evaluate(() => {
@@ -465,10 +703,8 @@ async function runViewSteps(page, steps, outDir) {
 }
 
 const COLLECT_VO_ITEMS_JS = `(() => {
-  const openDlg = Array.from(document.querySelectorAll('[role="dialog"]')).find(d => {
-    const r = d.getBoundingClientRect();
-    return r.width > 50 && r.height > 50;
-  });
+  ` + FIND_ACTIVE_DIALOG_FN + `
+  const openDlg = findActiveDialog('');
   const scope = openDlg || document.querySelector('main') || document.body;
   const items = [];
   const visitedEls = new Set();
@@ -736,6 +972,9 @@ const COLLECT_VO_ITEMS_JS = `(() => {
     defaultViewport: { width: job.viewport_width || 1440, height: job.viewport_height || 900 },
     args: ['--lang=' + (job.locale || 'en-US'), '--no-first-run', '--no-default-browser-check']
   };
+  if (job.disable_web_security) {
+    launchOpts.args.push('--disable-web-security', '--disable-features=IsolateOrigins,site-per-process');
+  }
   if (job.chrome_path) launchOpts.executablePath = job.chrome_path;
   const browser = await puppeteer.launch(launchOpts);
   const page = await browser.newPage();
@@ -958,6 +1197,7 @@ class WebClient:
             "viewport_width": int(self.cfg.get("viewport_width", 1440)),
             "viewport_height": int(self.cfg.get("viewport_height", 900)),
             "dom_extract_js": DOM_EXTRACT_JS,
+            "disable_web_security": bool(self.cfg.get("disable_web_security", False)),
             "cdp_sweep": bool(cdp_sweep),
             "keep_open": bool(keep_open),
             "views": views_payload,

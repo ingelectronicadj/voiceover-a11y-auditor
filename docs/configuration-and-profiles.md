@@ -44,8 +44,13 @@ python3 voiceover_audit.py --devices "iPhone 18 Pro,iPhone XR" --view-title "Wel
       "short_title": "Welcome",
       "scope_tag": "Welcome",
       "steps": 15,
-      "out": "reportes/app_staging/00_welcome"
+      "out": "reportes/app_staging/00_welcome",
+      "cdp_steps": [
+        {"focus_restore_probe": {"open_text": "Select account", "close_text": "Close", "png_name": "account_focus"}}
+      ]
     }
   }
 }
 ```
+
+Cada ejecución limpia automáticamente `img/*.png` y `video/*.mp4` previos y emite `findings.json` junto a `steps.json` y `report.html`, con el veredicto clasificado (`OK`/`KO`, `new_rules` frente a `jira_regression`) y el resultado de las sondas interactivas (`loading_probe`, `probe_control`, `focus_restore_probe`).

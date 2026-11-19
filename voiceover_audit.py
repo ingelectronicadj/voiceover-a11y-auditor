@@ -123,6 +123,12 @@ def run_self_test():
         assert "VO-NAME-001" in content, "Falta detección VO-NAME-001 desde probe_control"
         assert "sec-probes" in content, "Falta sección sec-probes en report.html"
         assert "copyJiraDraft" in content, "Falta botón Copiar borrador Jira en report.html"
+        import json as _st_json
+
+        fjson_path = os.path.join(tmpdir, "findings.json")
+        assert os.path.isfile(fjson_path), "Falta findings.json en self-test"
+        fjson = _st_json.load(open(fjson_path, encoding="utf-8"))
+        assert fjson.get("verdict") in ("OK", "KO") and fjson["counts"]["active_rules"] >= 4, "findings.json invalido"
         vid_files = [f for f in os.listdir(os.path.join(tmpdir, "video")) if f.endswith(".mp4")]
         assert len(vid_files) >= 1, "No se generaron clips .mp4 en self-test"
         from vo_audit.video import build_diff_report
@@ -418,11 +424,19 @@ def main():
             img_dir = os.path.join(cur_out, "img")
             os.makedirs(img_dir, exist_ok=True)
             for old_png in os.listdir(img_dir):
-                if old_png.startswith("step_") and old_png.endswith(".png"):
+                if old_png.endswith(".png"):
                     try:
                         os.remove(os.path.join(img_dir, old_png))
                     except OSError:
                         pass
+            vid_dir = os.path.join(cur_out, "video")
+            if os.path.isdir(vid_dir):
+                for old_mp4 in os.listdir(vid_dir):
+                    if old_mp4.endswith(".mp4"):
+                        try:
+                            os.remove(os.path.join(vid_dir, old_mp4))
+                        except OSError:
+                            pass
 
             max_steps = int(args.steps or v_spec.get("steps") or 60)
             if v_spec:
@@ -530,11 +544,29 @@ def main():
                 dom_snapshot=dom_snapshot,
                 view_info=view_info,
                 cfg=cfg,
+                probes=(dom_snapshot or {}).get("probes") if isinstance(dom_snapshot, dict) else None,
                 enable_clips=not getattr(args, "no_clips", False),
                 live_video_rel=live_video_rel,
             )
             completed_dirs.append(cur_out)
             print("Reporte: %s" % path)
+            fjson_out = os.path.join(cur_out, "findings.json")
+            if os.path.isfile(fjson_out):
+                import json as _fj
+
+                fd = _fj.load(open(fjson_out, encoding="utf-8"))
+                cnt = fd.get("counts") or {}
+                print(
+                    "Veredicto: %s (nuevas bloqueantes=%d, nuevas=%d, activas=%d, jira reproducidos=%d) -> %s"
+                    % (
+                        fd.get("verdict", "?"),
+                        cnt.get("new_blocking_rules", 0),
+                        cnt.get("new_rules", 0),
+                        cnt.get("active_rules", 0),
+                        cnt.get("mapped_jira_reproduced", 0),
+                        fjson_out,
+                    )
+                )
 
     if len(completed_dirs) > 1 or args.pack:
         suite_dirs = completed_dirs

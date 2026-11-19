@@ -187,11 +187,19 @@ def main():
             img_dir = os.path.join(out_dir, "img")
             os.makedirs(img_dir, exist_ok=True)
             for old_png in os.listdir(img_dir):
-                if old_png.startswith("step_") and old_png.endswith(".png"):
+                if old_png.endswith(".png"):
                     try:
                         os.remove(os.path.join(img_dir, old_png))
                     except OSError:
                         pass
+            vid_dir = os.path.join(out_dir, "video")
+            if os.path.isdir(vid_dir):
+                for old_mp4 in os.listdir(vid_dir):
+                    if old_mp4.endswith(".mp4"):
+                        try:
+                            os.remove(os.path.join(vid_dir, old_mp4))
+                        except OSError:
+                            pass
 
             if args.url:
                 cdp_steps = [{"goto_url": args.url, "wait_sec": 4.0}]
@@ -354,6 +362,21 @@ def main():
                 enable_clips=not getattr(args, "no_clips", False),
             )
             print("Reporte: %s" % path)
+            fjson_out = os.path.join(out_dir, "findings.json")
+            if os.path.isfile(fjson_out):
+                fd = json.load(open(fjson_out, encoding="utf-8"))
+                cnt = fd.get("counts") or {}
+                print(
+                    "Veredicto: %s (nuevas bloqueantes=%d, nuevas=%d, activas=%d, jira reproducidos=%d) -> %s"
+                    % (
+                        fd.get("verdict", "?"),
+                        cnt.get("new_blocking_rules", 0),
+                        cnt.get("new_rules", 0),
+                        cnt.get("active_rules", 0),
+                        cnt.get("mapped_jira_reproduced", 0),
+                        fjson_out,
+                    )
+                )
             completed.append(out_dir)
     finally:
         client.close()

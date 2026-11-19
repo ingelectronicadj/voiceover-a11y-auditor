@@ -1,4 +1,4 @@
-# VoiceOver Audit (`v0.8.0`)
+# VoiceOver Audit (`v0.9.0`)
 
 Herramienta de auditoría lineal de accesibilidad para **VoiceOver** en dos plataformas:
 
@@ -101,7 +101,7 @@ python3 voiceover_audit.py --devices "iPhone 18 Pro,iPhone XR" --view-title "Wel
 ├── reportes/                  # Salidas organizadas por aplicación/proyecto (ignoradas en git)
 ├── CHANGELOG.md               # Historial de cambios por versión
 ├── vo_audit/
-│   ├── __init__.py            # Versión del paquete (VERSION = "0.8.0")
+│   ├── __init__.py            # Versión del paquete (VERSION = "0.9.0")
 │   ├── config.py              # Carga de configuración jerárquica y mapeo de traits UIAccessibility
 │   ├── doctor.py              # Preflight --doctor y diagnóstico de red (probes TCP + pistas VPN)
 │   ├── ios_client.py          # Cliente xcrun simctl, recordVideo, parcheo Mach-O de .ipa y vo_bridge

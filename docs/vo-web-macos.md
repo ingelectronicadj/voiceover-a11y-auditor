@@ -22,10 +22,10 @@ alguno. `--no-sweep` omite el preflight y ejecuta solo navegacion + sondas DOM.
 
 ## Flujo por vista
 
-1. **Chrome CDP** (`vo_audit/web_client.py`): puppeteer lanza Chrome visible,
+1. **Chrome CDP** (`vo_audit/web_client.py`): puppeteer lanza Chrome visible (con soporte opcional `disable_web_security` para entornos QA con bloqueo CORS),
    `performLogin` (con `auth.login_retry`), `cdp_steps` (`spa_path`, `click_text`,
-   `click_selector`, `type_selector`, `eval`, `goto_url`, `wait_for_*`,
-   `loading_probe`, `probe_control`). El proceso node queda vivo manteniendo Chrome
+   `click_selector`, `type_selector`, `eval`, `otp_web`, `goto_url`, `wait_for_*`,
+   `loading_probe`, `probe_control`, `focus_restore_probe`). El proceso node queda vivo manteniendo Chrome
    abierto hasta que termina el barrido.
 2. **Sondeo de caption** (`vo_audit/vo_mac.py`): mientras carga, se leen cada ~350 ms
    los textos estaticos de las ventanas del proceso `VoiceOver` (panel de caption),
@@ -33,7 +33,7 @@ alguno. `--no-sweep` omite el preflight y ejecuta solo navegacion + sondas DOM.
    la carga (live regions) vs lo que dice el DOM.
 3. **Barrido lineal**: `VO + flecha derecha` por paso; caption + `screencapture` de la
    ventana por parada -> `img/step_NNN.png`.
-4. **Salida**: `steps.json` + `announcements.json` (anuncios VO + probes DOM) +
+4. **Salida**: `steps.json` + `findings.json` (veredicto `OK`/`KO` separando hallazgos nuevos de `jira_bugs`) + `announcements.json` (anuncios VO + probes DOM) +
    `report.html` (mismo generador que iOS).
 
 VoiceOver se activa automaticamente con `open VoiceOver.app` (no requiere permiso de
