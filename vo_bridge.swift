@@ -834,6 +834,7 @@ if cmd == "walk" {
             uLow.contains("select your linked account") ||
             uLow.contains("elegí qué") ||
             uLow.contains("choose a ") ||
+            uLow.contains("elegir criptomoneda") ||
             uLow.contains("order type") ||
             uLow.contains("tipo de orden")
         ) {

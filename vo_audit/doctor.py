@@ -19,6 +19,23 @@ def probe_host(url, timeout=5):
         with socket.create_connection((host, port), timeout=timeout):
             return True, "conecta"
     except socket.gaierror:
+        import re
+        known_ips = {
+            "st-api-auth-ar.pre.ae1.ar.hrz.corp": ["107.192.194.247", "107.192.195.98"],
+            "st-authentication-service-ar.pre.ae1.ar.hrz.corp": ["107.144.217.160"],
+        }
+        try:
+            dig = subprocess.check_output(["dig", "@10.4.10.208", "+short", host], text=True, timeout=6)
+            ips = [ln.strip() for ln in dig.splitlines() if re.match(r"^\d+\.\d+\.\d+\.\d+$", ln.strip())]
+        except Exception:
+            ips = []
+        ips = ips or known_ips.get(host, [])
+        if ips:
+            try:
+                with socket.create_connection((ips[0], port), timeout=timeout):
+                    return True, "conecta (%s)" % ips[0]
+            except Exception:
+                pass
         return False, "%s no resuelve DNS" % host
     except (socket.timeout, TimeoutError):
         return False, "%s:%d timeout" % (host, port)

@@ -107,10 +107,10 @@ def main():
     ap = argparse.ArgumentParser(description="Auditoria Web con VoiceOver macOS + Chrome (v%s)" % VERSION)
     ap.add_argument("--version", action="version", version="vo_web %s" % VERSION)
     ap.add_argument("--profile", "-p", metavar="NAME", help="perfil en profiles/<NAME>.local.json")
-    ap.add_argument("--config", metavar="FILE", help="archivo JSON de configuracion opcional")
+    ap.add_argument("--config", "-c", metavar="FILE", help="archivo JSON de configuracion opcional")
     ap.add_argument("--self-test", action="store_true", help="autovalidacion interna sin navegador ni VoiceOver")
     ap.add_argument("--doctor", action="store_true", help="verifica el entorno Web macOS (Python, Node, puppeteer, Chrome, permisos TCC, red) y sale")
-    ap.add_argument("--view", metavar="VIEW_ID", help="ID de vista en config['web_views'] (o 'all')")
+    ap.add_argument("--view", action="append", metavar="VIEW_ID", help="ID(s) de vista en config['web_views'] (repetible, coma o 'all')")
     ap.add_argument("--url", metavar="URL", help="URL adhoc a auditar (sin login ni cdp_steps)")
     ap.add_argument("--vo-steps", type=int, default=None, help="paradas del barrido VoiceOver (default 40 o segun vista)")
     ap.add_argument("--delay", type=float, default=0.9, help="espera tras cada VO+flecha (s)")
@@ -141,17 +141,21 @@ def main():
         raise SystemExit(run_web_doctor(cfg))
     web_views = cfg.get("web_views") or {}
 
+    raw_views = []
+    for item in args.view or []:
+        raw_views.extend(v.strip() for v in item.split(",") if v.strip())
     if args.url:
         view_queue = [None]
-    elif args.view and args.view.lower() == "all":
+    elif any(v.lower() == "all" for v in raw_views):
         view_queue = list(web_views.keys())
-    elif args.view:
-        if args.view not in web_views:
+    elif raw_views:
+        missing = [v for v in raw_views if v not in web_views]
+        if missing:
             raise SystemExit(
-                "Vista '%s' no encontrada en web_views (disponibles: %s)"
-                % (args.view, ", ".join(web_views.keys()) or "ninguna")
+                "Vista(s) '%s' no encontrada(s) en web_views (disponibles: %s)"
+                % (", ".join(missing), ", ".join(web_views.keys()) or "ninguna")
             )
-        view_queue = [args.view]
+        view_queue = raw_views
     else:
         if not web_views:
             raise SystemExit("Sin --url ni vistas en config['web_views'].")

@@ -57,7 +57,56 @@ def is_a11y_relevant(n):
     return any(c.lower() in short.lower() for c in INTERESTING_CLS)
 
 
-def text_a11y_issues(text, expected_locale="es"):
+def is_prose_context(node=None, dom_el=None, utterance=""):
+    """Determina si el elemento enfocado es un parrafo/bloque informativo estatico legitimo
+    (sin trait interactivo ni multiples importes/campos fusionados)."""
+    tag = ((dom_el or {}).get("tag") or "").lower()
+    role = ((dom_el or {}).get("role") or "").lower()
+    traits = [str(t).lower() for t in ((node or {}).get("traits") or [])]
+    has_static_trait = any("static" in t or "estático" in t or "estatico" in t for t in traits) and not any(
+        "button" in t or "link" in t or "botón" in t or "enlace" in t for t in traits
+    )
+    u_low = (utterance or "").strip().lower()
+    if (
+        tag in ("p", "dd", "blockquote")
+        or has_static_trait
+        or re.search(r",\s*(texto est[aá]tico|static text)\s*$", u_low)
+    ):
+        amt_p = re.findall(
+            r"(?:[€$£]\s*\d+|\b\d+[.,]\d+\s*(?:euros?|pesos?|d[oó]lares?|ars|usd|eur|btc|eth)\b)",
+            u_low,
+        )
+        return len(amt_p) < 2
+    if node and node.get("clickable"):
+        return False
+    if tag in ("button", "a", "input", "select", "textarea") or role in (
+        "button",
+        "link",
+        "tab",
+        "radio",
+        "checkbox",
+        "option",
+        "menuitem",
+        "combobox",
+        "switch",
+    ):
+        return False
+    u_low = (utterance or "").strip().lower()
+    if re.search(
+        r"(?:,\s*|\b)(button|bot[oó]n|link|v[ií]nculo|enlace|tab|pesta[ñn]a|radio|toggle|conmutador|checkbox|check box|casilla|combobox|text field|campo de texto)\s*$",
+        u_low,
+    ):
+        return False
+    amt_hits = re.findall(
+        r"(?:[€$£]\s*\d+|\b\d+[.,]\d+\s*(?:euros?|pesos?|d[oó]lares?|ars|usd|eur|btc|eth)\b)",
+        u_low,
+    )
+    if len(amt_hits) >= 2:
+        return False
+    return True
+
+
+def text_a11y_issues(text, expected_locale="es", allow_prose=False):
     """Heuristicas sobre cualquier texto/etiqueta o utterance anunciada por VoiceOver."""
     issues = []
     if not text:
@@ -95,7 +144,7 @@ def text_a11y_issues(text, expected_locale="es"):
             % text[:60]
         )
     words = text.split()
-    if len(words) >= 18:
+    if len(words) >= 18 and not allow_prose:
         issues.append(
             "Contenedor fusionado (WCAG 1.3.2): %d palabras en un único anuncio; dificulta navegar elementos por separado"
             % len(words)
@@ -182,7 +231,7 @@ def text_a11y_issues(text, expected_locale="es"):
     return issues
 
 
-def node_issues(node, expected_locale="es"):
+def node_issues(node, expected_locale="es", dom_el=None):
     issues = []
     text_vis = (node.get("text") or "").strip()
     desc = (node.get("desc") or "").strip()
@@ -191,7 +240,8 @@ def node_issues(node, expected_locale="es"):
     native_cls = (node.get("native_cls") or "").split(".")[-1]
     rid = node.get("rid") or ""
     traits = [str(t).lower() for t in (node.get("traits") or [])]
-    issues.extend(text_a11y_issues(label, expected_locale=expected_locale))
+    allow_prose = is_prose_context(node=node, dom_el=dom_el, utterance=label)
+    issues.extend(text_a11y_issues(label, expected_locale=expected_locale, allow_prose=allow_prose))
     if ("TextField" in native_cls or "TextField" in rid) and not traits:
         issues.append(
             "Nombre accesible (WCAG 4.1.2): campo de texto (%s) carece de rol/trait de edición en VoiceOver (anuncia solo «%s» sin indicar 'Campo de texto' / 'Text Field')"
@@ -226,10 +276,13 @@ def node_issues(node, expected_locale="es"):
         )
     if node.get("clickable") and node.get("bounds"):
         x1, y1, x2, y2 = node["bounds"]
-        if 0 < (x2 - x1) < 44 or 0 < (y2 - y1) < 44:
+        w, h = (x2 - x1), (y2 - y1)
+        is_inline_link = bool((dom_el or {}).get("isInlineLink"))
+        is_host_nav_back = y2 <= 220 and label.lower() in ("back", "atrás", "atras", "close", "cerrar")
+        if not is_inline_link and not is_host_nav_back and (0 < w < 23.5 or 0 < h < 23.5):
             issues.append(
-                "Tamaño del objetivo (WCAG 2.5.8): área táctil de %dx%d px inferior al mínimo recomendado"
-                % (x2 - x1, y2 - y1)
+                "Tamaño del objetivo (WCAG 2.5.8): área táctil de %dx%d px inferior al mínimo normativo de 24x24 CSS px"
+                % (w, h)
             )
     return issues
 
@@ -265,7 +318,12 @@ def analyze_sequence_issues(steps):
         else:
             chart_streak = 0
             chart_flagged = False
-        if re.search(r",\s*(link|enlace|v[ií]nculo)(\s*,\s*(image|imagen))?\s*$", utt.lower()):
+        is_short_fragment_link = (
+            re.search(r",\s*(link|enlace|v[ií]nculo)(\s*,\s*(image|imagen))?\s*$", utt.lower())
+            and len(utt.split()) <= 6
+            and not ((s.get("dom") or {}).get("ariaLabel"))
+        )
+        if is_short_fragment_link:
             link_frag_streak += 1
             if link_frag_streak == 5 and not link_frag_flagged:
                 link_frag_flagged = True

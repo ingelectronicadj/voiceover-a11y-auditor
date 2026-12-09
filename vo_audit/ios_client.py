@@ -443,6 +443,33 @@ class IosClient:
         return steps, tree_nodes, visited
 
 
+    def sync_local_hybrid_bundle(self, src_bundle_dir, bundle_id=None, feature="crypto"):
+        """Sincroniza una carpeta local de bundle hibrido (ej. extraida de APK/CDN) dentro del contenedor
+        instalado en el simulador iOS (GSCryptoHost.app/<feature> o Documents/hybrid/packages/<feature>) y re-firma."""
+        abs_src = os.path.abspath(os.path.expanduser(src_bundle_dir))
+        if not os.path.isdir(abs_src):
+            raise RuntimeError("Directorio de bundle hibrido no encontrado: %s" % abs_src)
+        bid = bundle_id or self.get_foreground_package()[0]
+        if not bid:
+            raise RuntimeError("No se pudo resolver bundle_id para sincronizar el bundle hibrido.")
+        app_cont = self._simctl(["get_app_container", self.device, bid, "app"], check=False).strip()
+        if app_cont and os.path.isdir(os.path.join(app_cont, feature)):
+            dst = os.path.join(app_cont, feature)
+            for item in os.listdir(abs_src):
+                s_item = os.path.join(abs_src, item)
+                d_item = os.path.join(dst, item)
+                if os.path.isdir(s_item):
+                    shutil.copytree(s_item, d_item, dirs_exist_ok=True)
+                else:
+                    shutil.copy2(s_item, d_item)
+            subprocess.run(["codesign", "--force", "--sign", "-", app_cont], check=False, capture_output=True)
+            self._simctl(["terminate", self.device, bid], check=False)
+            self._simctl(["launch", self.device, bid], check=False)
+            time.sleep(3.5)
+            print("      [Bundle iOS] carpeta local sincronizada en %s -> relanzado %s" % (dst, bid))
+            return dst
+        return None
+
     def check_and_sync_hybrid_bundle(self, cfg, bundle_id=None, sync_to_sim=True):
         """Consulta versions.json del CDN híbrido (si está configurado en cfg['hybrid_cdn_url']) y sincroniza en el simulador iOS."""
         cdn_url = (cfg or {}).get("hybrid_cdn_url", "").strip()

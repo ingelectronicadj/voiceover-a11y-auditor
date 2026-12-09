@@ -208,14 +208,15 @@ def main():
     ap = argparse.ArgumentParser(description="Auditoría iOS VoiceOver con reporte visual (v%s)" % VERSION)
     ap.add_argument("--version", action="version", version="voiceover_audit %s" % VERSION)
     ap.add_argument("--profile", "-p", metavar="NAME", help="nombre del perfil en profiles/<NAME>.local.json")
-    ap.add_argument("--config", metavar="FILE", help="archivo JSON de configuración opcional")
+    ap.add_argument("--config", "-c", metavar="FILE", help="archivo JSON de configuración opcional")
     ap.add_argument("--check-bundle", action="store_true", help="consulta versions.json del CDN híbrido configurado en el perfil y muestra versión/fecha")
     ap.add_argument("--self-test", action="store_true", help="ejecuta autovalidación interna sin simulador y sale")
     ap.add_argument("--doctor", action="store_true", help="verifica el entorno (macOS, Xcode/simctl, OCR, app, red) y sale")
     ap.add_argument("--list-sims", action="store_true", help="lista todos los simuladores iOS disponibles en Xcode y sale")
     ap.add_argument("--list-apps", action="store_true", help="lista las apps instaladas en el simulador activo y sale")
     ap.add_argument("--ipa", metavar="IPA_OR_APP", help="instala un archivo .ipa (adaptándolo a Simulator en Apple Silicon) o .app en el simulador")
-    ap.add_argument("--view", metavar="VIEW_ID", help="ID de vista declarada en config['views'] (o 'all' para ejecutar todas)")
+    ap.add_argument("--sync-bundle-dir", metavar="DIR", help="sincroniza una carpeta local de bundle híbrido en la app del simulador y la relanza antes de auditar")
+    ap.add_argument("--view", action="append", metavar="VIEW_ID", help="ID(s) de vista declarada en config['views'] (repetible, coma o 'all')")
     ap.add_argument("--view-title", metavar="TITLE", help="título descriptivo de la vista para la cabecera y pestaña del reporte")
     ap.add_argument("--steps", type=int, default=None, help="máx. de avances de foco (default 60 o según --view)")
     ap.add_argument("--backward", action="store_true", help="navegar hacia atrás en el orden de VoiceOver")
@@ -330,15 +331,19 @@ def main():
         device_targets = [cfg.get("device") or "booted"]
 
     views_cfg = cfg.get("views") or {}
-    if args.view and args.view.lower() == "all":
+    raw_views = []
+    for item in args.view or []:
+        raw_views.extend(v.strip() for v in item.split(",") if v.strip())
+    if any(v.lower() == "all" for v in raw_views):
         view_queue = list(views_cfg.keys())
-    elif args.view:
-        if args.view not in views_cfg:
+    elif raw_views:
+        missing = [v for v in raw_views if v not in views_cfg]
+        if missing:
             raise SystemExit(
-                "Vista '%s' no encontrada en config['views'] (disponibles: %s)"
-                % (args.view, ", ".join(views_cfg.keys()) or "ninguna")
+                "Vista(s) '%s' no encontrada(s) en config['views'] (disponibles: %s)"
+                % (", ".join(missing), ", ".join(views_cfg.keys()) or "ninguna")
             )
-        view_queue = [args.view]
+        view_queue = raw_views
     else:
         view_queue = [None]
 
@@ -374,6 +379,9 @@ def main():
             if installed_pkg:
                 cfg["app_pkg"] = installed_pkg
                 ios_client.ensure_app_foreground(installed_pkg)
+
+        if getattr(args, "sync_bundle_dir", None):
+            ios_client.sync_local_hybrid_bundle(args.sync_bundle_dir, bundle_id=cfg.get("app_pkg"))
 
         if not cfg.get("app_pkg"):
             fg_pkg, _ = ios_client.get_foreground_package()

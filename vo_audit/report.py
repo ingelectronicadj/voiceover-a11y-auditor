@@ -16,6 +16,7 @@ from .rules import (
     analyze_sequence_issues,
     analyze_unreachable_elements,
     is_a11y_relevant,
+    is_prose_context,
     node_issues,
     node_key,
     text_a11y_issues,
@@ -565,18 +566,35 @@ def build_report(
                     target_st["seq_issues"].append(msg_cmv)
             nsa = (el.get("nestedSpanAria") or "").strip()
             if nsa and steps:
+                el_lbl = (el.get("label") or "").strip()
+                if el_lbl and nsa.lower() in el_lbl.lower():
+                    nsa = ""
+                elif any(
+                    nsa.lower() in (st_c.get("utterance") or "").lower()
+                    and "unlabelled" not in (st_c.get("utterance") or "").lower()
+                    and "sin etiquetar" not in (st_c.get("utterance") or "").lower()
+                    for st_c in steps
+                ):
+                    nsa = ""
+            if nsa and steps:
                 msg = (
                     "Nombre accesible (WCAG 4.1.2): <%s> (%s) carece de aria-label propio y anida aria-label=«%s» en un <span> hijo sin role (ignorado por W3C ACCNAME)"
                     % (el.get("tag") or "button", el.get("selector") or "button", nsa[:55])
                 )
-                target_st = steps[-1]
+                target_st = None
                 for st_cand in steps:
-                    if el.get("selector") and (st_cand.get("dom") or {}).get("selector") == el.get("selector"):
+                    u_cand = (st_cand.get("utterance") or "").lower()
+                    if (
+                        (el.get("selector") and (st_cand.get("dom") or {}).get("selector") == el.get("selector"))
+                        or nsa.lower() in u_cand
+                        or "unlabelled" in u_cand
+                    ):
                         target_st = st_cand
                         break
-                target_st.setdefault("seq_issues", [])
-                if msg not in target_st["seq_issues"]:
-                    target_st["seq_issues"].append(msg)
+                if target_st is not None:
+                    target_st.setdefault("seq_issues", [])
+                    if msg not in target_st["seq_issues"]:
+                        target_st["seq_issues"].append(msg)
             usr_reg = (el.get("unlabelledScrollRegion") or "").strip()
             if usr_reg and steps:
                 msg_reg = (
@@ -632,12 +650,13 @@ def build_report(
             exp_loc = dom_snapshot["lang"]
         elif "locale en" in (meta or "").lower():
             exp_loc = "en"
+        allow_prose = is_prose_context(node=node, dom_el=s.get("dom"), utterance=utt)
         if node:
-            for it in node_issues(node, expected_locale=exp_loc):
+            for it in node_issues(node, expected_locale=exp_loc, dom_el=s.get("dom")):
                 if it not in issues:
                     issues.append(it)
         for txt in (label, utt):
-            for it in text_a11y_issues(txt, expected_locale=exp_loc):
+            for it in text_a11y_issues(txt, expected_locale=exp_loc, allow_prose=allow_prose):
                 if it not in issues:
                     issues.append(it)
         for it in s.get("seq_issues") or []:

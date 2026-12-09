@@ -7,7 +7,35 @@ import urllib.request
 
 
 def _post(url, body, headers=None, retries=2):
+    import re, subprocess
+    from urllib.parse import urlparse
     from .doctor import friendly_net_error
+
+    host = urlparse(url).hostname or ""
+    cmd = ["curl", "-s", "-S", "--max-time", "20", "-X", "POST", url, "-H", "content-type: application/json"]
+    for k, v in (headers or {}).items():
+        cmd.extend(["-H", f"{k}: {v}"])
+    cmd.extend(["-d", json.dumps(body)])
+    try:
+        out = subprocess.check_output(cmd, stderr=subprocess.STDOUT)
+        if out.strip():
+            return out
+    except subprocess.CalledProcessError:
+        ips = []
+        try:
+            dig = subprocess.check_output(["dig", "@10.4.10.208", "+short", host], text=True, timeout=5)
+            ips = [ln.strip() for ln in dig.splitlines() if re.match(r"^\d+\.\d+\.\d+\.\d+$", ln.strip())]
+        except Exception:
+            pass
+        if not ips:
+            known_ips = {
+                "st-api-auth-ar.pre.ae1.ar.hrz.corp": ["107.192.194.247", "107.192.195.98"],
+                "st-authentication-service-ar.pre.ae1.ar.hrz.corp": ["107.144.217.160"],
+            }
+            ips = known_ips.get(host, [])
+        if ips:
+            cmd_res = cmd[:5] + ["--resolve", f"{host}:443:{ips[0]}"] + cmd[5:]
+            return subprocess.check_output(cmd_res)
 
     h = {"content-type": "application/json"}
     h.update(headers or {})

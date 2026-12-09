@@ -2,6 +2,22 @@
 
 Todas las mejoras relevantes de la herramienta de auditoría lineal de accesibilidad con iOS VoiceOver y Xcode se registran en este archivo siguiendo [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/) y [Semantic Versioning](https://semver.org/lang/es/).
 
+## [0.10.0] - 2026-12-09
+
+### Añadido
+- **Sincronizacion directa de bundles hibridos locales (`--sync-bundle-dir` en `voiceover_audit.py` y `vo_audit/ios_client.py`)**:
+  - Permite inyectar una carpeta local de bundle hibrido fresco dentro del contenedor `.app` del simulador iOS (por ejemplo `GSCryptoHost.app/crypto`), re-firmar ad-hoc (`codesign --force --sign -`) y relanzar la app automaticamente antes del barrido VoiceOver para garantizar paridad exacta de version frente a QA/Android.
+- **Resolucion DNS sobre VPN corporativa (`vo_audit/doctor.py`, `vo_audit/sso.py`)**:
+  - Cuando `socket.getaddrinfo` de macOS no propaga el resolver interno en dominios corporativos (`.hrz.corp`, `.ok-cloud.net`), resuelve via `dig` contra el DNS corporativo y ejecuta `curl --resolve` tanto en `--doctor` como en `sso.py`.
+- **Unificacion de CLI (`voiceover_audit.py`, `vo_web.py`)**: alias corto `-c` para `--config` y soporte de multiples vistas en una misma ejecucion (`--view v1,v2` o `--view v1 --view v2`).
+- **Ampliacion de autodeteccion de selectores/modales en `vo_bridge.swift`**: incluye selectores en espanol (`elegir criptomoneda`) durante la navegacion automatica de modales.
+
+### Corregido
+- **Eliminacion de falsos positivos en `VO-MERGE-001`, `VO-TARGET-001` y `VO-NAME-001` (`vo_audit/rules.py`, `vo_audit/rwi.py`, `vo_audit/report.py`)**:
+  - `VO-MERGE-001`: excluye parrafos y avisos legales estaticos (`Texto estatico` / `Static Text` sin trait interactivo ni multiples importes fusionados) mediante `is_prose_context`.
+  - `VO-TARGET-001`: alinea el umbral normativo de WCAG 2.2 AA (2.5.8) a `< 24x24 CSS px` (`23.5 px`), respeta enlaces inline dentro de prosa y excluye el boton nativo `Back` de la barra superior del contenedor host.
+  - `VO-NAME-001` (`nestedSpanAria`): descarta `span[aria-label]` internos redundantes cuando el enlace o boton ya posee nombre accesible completo por texto propio o `aria-labelledby`, evitando imputaciones espurias al ultimo paso.
+
 ## [0.9.0] - 2026-11-19
 
 ### Añadido
