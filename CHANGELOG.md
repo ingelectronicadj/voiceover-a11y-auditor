@@ -2,6 +2,13 @@
 
 Todas las mejoras relevantes de la herramienta de auditoría lineal de accesibilidad con iOS VoiceOver y Xcode se registran en este archivo siguiendo [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/) y [Semantic Versioning](https://semver.org/lang/es/).
 
+## [0.13.0] - 2026-12-11
+
+### Cambiado
+- **`--real-device` usa ahora 100% VoiceOver nativo real del iPhone sin Inspector verde de Xcode (`vo_usb_capture.swift`, `vo_audit/ios_client.py`, `voiceover_audit.py`)**:
+  - Elimina por completo el uso de `XDMDeviceEmbedded` (que pintaba el contorno verde del Accessibility Inspector de Xcode en la pantalla del iPhone) durante `--real-device`.
+  - Nuevo comando `vo_usb_capture watch`: abre una unica `AVCaptureSession` continua por USB que graba simultaneamente en tiempo real el video H.264 `1170x2532` nativo del iPhone (`video/live_walk.mp4`, incluyendo el cursor negro/blanco real y el Panel de subtitulos real de iOS VoiceOver) y detecta en memoria (`Vision.framework`) cada cambio del Panel de subtitulos para extraer automaticamente cada `step_NNN.png` y ejecutar las 16 reglas WCAG 2.2 (`VO-*`).
+
 ## [0.12.4] - 2026-12-11
 
 ### Corregido

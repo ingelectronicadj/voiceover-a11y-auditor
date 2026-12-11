@@ -670,6 +670,8 @@ class IosClient:
         return binpath
 
     def reset_overlay(self):
+        if self.is_physical:
+            return
         binpath = self.ensure_bridge_binary()
         subprocess.run(
             [binpath, "reset-overlay", "--udid", self.device],
@@ -691,6 +693,50 @@ class IosClient:
             return json.loads((res.stdout or "{}").strip().splitlines()[-1])
         except Exception:
             return {"ok": False}
+
+    def run_real_voiceover_usb_watch(self, out_dir, max_steps=60, record_video=True, idle_sec=14):
+        """Sesion 100% VoiceOver nativo real en iPhone fisico por USB (`vo_usb_capture watch`, cero Inspector verde de Xcode):
+        graba un unico stream continuo 30 fps H.264 (`video/live_walk.mp4`) desde la pantalla del iPhone
+        y detecta en memoria cada avance del Panel de subtitulos real de iOS VoiceOver (`Vision.framework`)."""
+        ubin = self.ensure_usb_capture_binary()
+        if not ubin:
+            raise RuntimeError("No se pudo compilar vo_usb_capture.")
+        vid_out = os.path.join(out_dir, "video", "live_walk.mp4") if record_video else ""
+        cmd = [
+            ubin,
+            "watch",
+            "--out-dir", out_dir,
+            "--steps", str(int(max_steps)),
+            "--idle-sec", str(int(idle_sec)),
+        ]
+        if vid_out:
+            cmd += ["--video-out", vid_out]
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            for err_line in proc.stderr:
+                print(err_line, end="", flush=True)
+            stdout_data = proc.stdout.read()
+            proc.wait(timeout=30)
+        except KeyboardInterrupt:
+            import signal
+
+            proc.send_signal(signal.SIGINT)
+            stdout_data, _ = proc.communicate(timeout=15)
+        lines = [ln.strip() for ln in (stdout_data or "").splitlines() if ln.strip().startswith("{")]
+        if not lines:
+            return [], [], set(), (os.path.relpath(vid_out, out_dir) if vid_out and os.path.isfile(vid_out) else None)
+        payload = json.loads(lines[-1])
+        steps = payload.get("steps") or []
+        tree_nodes = payload.get("tree_nodes") or []
+        visited = set()
+        for s in steps:
+            n = s.get("node")
+            if isinstance(n, dict):
+                b = tuple(n["bounds"]) if n.get("bounds") else None
+                n["bounds"] = b
+                visited.add((n.get("text", ""), n.get("desc", ""), n.get("cls", ""), b))
+        rel_vid = os.path.relpath(vid_out, out_dir) if (vid_out and os.path.isfile(vid_out) and os.path.getsize(vid_out) > 1024) else None
+        return steps, tree_nodes, visited, rel_vid
 
     def run_manual_usb_walk(self, out_dir, ocr_bin, max_steps=50, poll_sec=0.85, idle_timeout=18.0):
         """Modo interactivo --manual sobre iPhone fisico por USB (no requiere Modo Desarrollador):

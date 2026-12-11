@@ -487,9 +487,15 @@ def main():
             ka_stop = start_keep_alive(cfg, ka_interval) if ka_interval and ka_interval > 0 else None
             live_video_rel = None
             try:
-                if getattr(args, "manual", False) and ios_client.is_physical:
-                    ocr_b = ensure_ocr_binary()
-                    steps, tree_nodes, visited = ios_client.run_manual_usb_walk(cur_out, ocr_b, max_steps=max_steps)
+                if ios_client.is_physical:
+                    print("[1/2] Capturando VoiceOver NATIVO REAL en %s (%s)..." % (env_info["name"], env_info["sdk"]))
+                    steps, tree_nodes, visited, live_video_rel = ios_client.run_real_voiceover_usb_watch(
+                        cur_out,
+                        max_steps=max_steps,
+                        record_video=True,
+                    )
+                    if live_video_rel:
+                        print("      [record] video nativo real del iPhone guardado -> %s" % os.path.join(cur_out, live_video_rel))
                 else:
                     print("[1/2] Ejecutando barrido lineal de VoiceOver en %s (%s)..." % (env_info["name"], env_info["sdk"]))
                     steps, tree_nodes, visited = ios_client.run_bridge_walk(
@@ -504,7 +510,7 @@ def main():
                     ka_stop.set()
                 ios_client.reset_overlay()
 
-            if getattr(args, "record", False) and steps:
+            if getattr(args, "record", False) and not live_video_rel and steps:
                 from vo_audit.video import generate_full_walk_video
 
                 live_video_rel = generate_full_walk_video(steps, cur_out, title=v_spec.get("title") or "VoiceOver Walk")
