@@ -69,14 +69,15 @@ class IosClient:
         out = []
         for d in devs:
             hw = d.get("hardwareProperties") or {}
-            if hw.get("reality") != "physical":
+            if hw.get("reality") == "simulated":
                 continue
             dp = d.get("deviceProperties") or {}
             cp = d.get("connectionProperties") or {}
             udid = hw.get("udid") or d.get("identifier") or ""
             tunnel = cp.get("tunnelState") or "unavailable"
+            pairing = cp.get("pairingState") or ""
             transport = cp.get("transportType") or ""
-            connected = tunnel in ("connected", "available") or transport in ("wired", "localNetwork")
+            connected = tunnel in ("connected", "available", "connecting") or transport in ("wired", "localNetwork") or pairing == "paired" and tunnel != "unavailable"
             out.append({
                 "name": dp.get("name") or hw.get("marketingName") or "iPhone",
                 "udid": udid,
@@ -240,16 +241,96 @@ class IosClient:
         self._simctl(["spawn", self.device, "defaults", "write", "Apple Global Domain", "AppleLocale", "-string", apple_loc])
         return lang
 
+    @staticmethod
+    def _mobiledevice_session(udid="", action_fn=None):
+        """Conecta por USB a un iPhone fisico via MobileDevice.framework (funciona incluso sin Modo Desarrollador / DDI)."""
+        import ctypes
+        from ctypes import CFUNCTYPE, POINTER, Structure, c_bool, c_char_p, c_double, c_int, c_long, c_uint32, c_void_p
+
+        md = ctypes.CDLL("/System/Library/PrivateFrameworks/MobileDevice.framework/MobileDevice")
+        cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        cf.CFRunLoopRunInMode.argtypes = [c_void_p, c_double, c_bool]
+        kCFRunLoopDefaultMode = c_void_p.in_dll(cf, "kCFRunLoopDefaultMode")
+        cf.CFStringCreateWithCString.restype = c_void_p
+        cf.CFStringCreateWithCString.argtypes = [c_void_p, c_char_p, c_uint32]
+        cf.CFStringGetCString.restype = c_bool
+        cf.CFStringGetCString.argtypes = [c_void_p, c_char_p, c_long, c_uint32]
+
+        def cfstr(s):
+            return cf.CFStringCreateWithCString(None, s.encode("utf-8"), 0x08000100)
+
+        def from_cfstr(ref):
+            if not ref:
+                return ""
+            buf = ctypes.create_string_buffer(512)
+            return buf.value.decode("utf-8", "replace") if cf.CFStringGetCString(ref, buf, 512, 0x08000100) else ""
+
+        class AMDeviceNotificationCallbackInfo(Structure):
+            _fields_ = [("dev", c_void_p), ("msg", c_uint32), ("subscription", c_void_p)]
+
+        devs = []
+        CB = CFUNCTYPE(None, POINTER(AMDeviceNotificationCallbackInfo), c_void_p)
+        cb = CB(lambda p, _: devs.append(p.contents.dev) if p.contents.msg == 1 else None)
+        notif = c_void_p()
+        md.AMDeviceNotificationSubscribe(cb, 0, 0, None, ctypes.byref(notif))
+        cf.CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.0, False)
+        if not devs:
+            return None
+
+        md.AMDeviceCopyDeviceIdentifier.restype = c_void_p
+        md.AMDeviceCopyDeviceIdentifier.argtypes = [c_void_p]
+        md.AMDeviceConnect.argtypes = [c_void_p]
+        md.AMDeviceValidatePairing.argtypes = [c_void_p]
+        md.AMDeviceStartSession.argtypes = [c_void_p]
+        md.AMDeviceStopSession.argtypes = [c_void_p]
+        md.AMDeviceDisconnect.argtypes = [c_void_p]
+
+        u_norm = (udid or "").lower().replace("-", "")
+        target_dev = devs[0]
+        for d in devs:
+            did = from_cfstr(md.AMDeviceCopyDeviceIdentifier(d)).lower().replace("-", "")
+            if u_norm and did == u_norm:
+                target_dev = d
+                break
+
+        md.AMDeviceConnect(target_dev)
+        md.AMDeviceValidatePairing(target_dev)
+        md.AMDeviceStartSession(target_dev)
+        try:
+            return action_fn(md, cf, target_dev, cfstr, from_cfstr) if action_fn else True
+        finally:
+            md.AMDeviceStopSession(target_dev)
+            md.AMDeviceDisconnect(target_dev)
+
     def list_installed_apps(self):
         """Lista los bundleIdentifiers de las aplicaciones de usuario instaladas en el dispositivo o simulador."""
         if self.is_physical:
-            data = self._devicectl_json(["device", "info", "apps", "--device", self.devicectl_id or self.device], timeout=25)
+            data = self._devicectl_json(["device", "info", "apps", "--device", self.devicectl_id or self.device], timeout=20)
             apps = ((data.get("result") or {}).get("apps") or [])
-            return sorted(set(
-                a.get("bundleIdentifier", "")
-                for a in apps
-                if a.get("bundleIdentifier") and not a.get("bundleIdentifier", "").startswith("com.apple.")
-            ))
+            if apps:
+                return sorted(set(
+                    a.get("bundleIdentifier", "")
+                    for a in apps
+                    if a.get("bundleIdentifier") and not a.get("bundleIdentifier", "").startswith("com.apple.")
+                ))
+            import ctypes
+            from ctypes import POINTER, c_long, c_void_p
+
+            def _lookup(md, cf, dev, _cfstr, from_cfstr):
+                md.AMDeviceLookupApplications.argtypes = [c_void_p, c_void_p, POINTER(c_void_p)]
+                cf.CFDictionaryGetCount.argtypes = [c_void_p]
+                cf.CFDictionaryGetCount.restype = c_long
+                cf.CFDictionaryGetKeysAndValues.argtypes = [c_void_p, POINTER(c_void_p), POINTER(c_void_p)]
+                ad = c_void_p()
+                if md.AMDeviceLookupApplications(dev, None, ctypes.byref(ad)) != 0 or not ad:
+                    return []
+                cnt = cf.CFDictionaryGetCount(ad)
+                keys = (c_void_p * cnt)()
+                vals = (c_void_p * cnt)()
+                cf.CFDictionaryGetKeysAndValues(ad, keys, vals)
+                return sorted(set(from_cfstr(keys[i]) for i in range(cnt) if not from_cfstr(keys[i]).startswith("com.apple.")))
+
+            return self._mobiledevice_session(self.device, _lookup) or []
         out = self._simctl(["listapps", self.device])
         # Extraer CFBundleIdentifier de aplicaciones User
         bundles = []
@@ -303,11 +384,43 @@ class IosClient:
             bid = self._extract_ipa_bundle_id(abs_path)
             target_id = self.devicectl_id or self.device
             print("      [ipa fisico] instalando %s en iPhone fisico (%s)..." % (os.path.basename(abs_path), self.device_name or target_id))
-            subprocess.run(
+            subprocess.run(["xcrun", "devicectl", "manage", "pair", "--device", target_id], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=20)
+            r_dc = subprocess.run(
                 ["xcrun", "devicectl", "device", "install", "app", "--device", target_id, abs_path],
-                check=True,
+                capture_output=True,
+                text=True,
+                check=False,
                 timeout=240,
             )
+            if r_dc.returncode != 0:
+                import ctypes
+                from ctypes import c_bool, c_char_p, c_int, c_long, c_uint32, c_void_p
+
+                def _am_install(md, cf, dev, cfstr, _from_cfstr):
+                    kKeyCb = c_void_p.in_dll(cf, "kCFTypeDictionaryKeyCallBacks")
+                    kValCb = c_void_p.in_dll(cf, "kCFTypeDictionaryValueCallBacks")
+                    cf.CFURLCreateFromFileSystemRepresentation.restype = c_void_p
+                    cf.CFURLCreateFromFileSystemRepresentation.argtypes = [c_void_p, c_char_p, c_long, c_bool]
+                    cf.CFDictionaryCreateMutable.restype = c_void_p
+                    cf.CFDictionaryCreateMutable.argtypes = [c_void_p, c_long, c_void_p, c_void_p]
+                    cf.CFDictionarySetValue.argtypes = [c_void_p, c_void_p, c_void_p]
+                    md.AMDeviceSecureTransferPath.argtypes = [c_int, c_void_p, c_void_p, c_void_p, c_void_p, c_int]
+                    md.AMDeviceSecureTransferPath.restype = c_uint32
+                    md.AMDeviceSecureInstallApplication.argtypes = [c_int, c_void_p, c_void_p, c_void_p, c_void_p, c_int]
+                    md.AMDeviceSecureInstallApplication.restype = c_uint32
+                    p_bytes = abs_path.encode("utf-8")
+                    url_ref = cf.CFURLCreateFromFileSystemRepresentation(None, p_bytes, len(p_bytes), False)
+                    opts = cf.CFDictionaryCreateMutable(None, 0, ctypes.byref(kKeyCb), ctypes.byref(kValCb))
+                    cf.CFDictionarySetValue(opts, cfstr("PackageType"), cfstr("Developer"))
+                    rc1 = md.AMDeviceSecureTransferPath(0, dev, url_ref, opts, None, 0)
+                    if rc1 != 0:
+                        raise RuntimeError("AMDeviceSecureTransferPath fallo (0x%08x)" % rc1)
+                    rc2 = md.AMDeviceSecureInstallApplication(0, dev, url_ref, opts, None, 0)
+                    if rc2 != 0:
+                        raise RuntimeError("AMDeviceSecureInstallApplication fallo (0x%08x)" % rc2)
+                    return True
+
+                self._mobiledevice_session(self.device, _am_install)
             print("      [ipa fisico] instalado correctamente -> bundleId: %s" % (bid or "ver --list-apps"))
             return bid
 

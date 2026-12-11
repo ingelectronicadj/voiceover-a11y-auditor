@@ -2,6 +2,12 @@
 
 Todas las mejoras relevantes de la herramienta de auditoría lineal de accesibilidad con iOS VoiceOver y Xcode se registran en este archivo siguiendo [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/) y [Semantic Versioning](https://semver.org/lang/es/).
 
+## [0.12.1] - 2026-12-11
+
+### Mejorado
+- **Instalacion e inventario de apps en iPhone fisico sin requerir Modo Desarrollador (`vo_audit/ios_client.py`)**:
+  - Incorpora fallback directo sobre `MobileDevice.framework` (`AMDeviceLookupApplications`, `AMDeviceSecureTransferPath` y `AMDeviceSecureInstallApplication`) y auto-emparejamiento (`devicectl manage pair`), permitiendo listar e instalar paquetes `.ipa` corporativos por USB incluso cuando el `DeveloperDiskImage` de Xcode no esta montado, además de corregir la deteccion de dispositivos fisicos cuando `reality` viene vacio en `devicectl`.
+
 ## [0.12.0] - 2026-12-11
 
 ### Añadido
