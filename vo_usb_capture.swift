@@ -20,40 +20,35 @@ func enableIOSScreenCaptureDevices() {
 
 func findIOSCaptureDevices(udid: String = "") -> [AVCaptureDevice] {
     enableIOSScreenCaptureDevices()
-    // Dar margen al daemon VDCAssistant / CoreMediaIO para publicar el feed USB del iPhone
-    RunLoop.current.run(until: Date().addingTimeInterval(0.45))
-    let muxed = AVCaptureDevice.DiscoverySession(
-        deviceTypes: [.external],
-        mediaType: .muxed,
-        position: .unspecified
-    ).devices
-    let video = AVCaptureDevice.DiscoverySession(
-        deviceTypes: [.external],
-        mediaType: .video,
-        position: .unspecified
-    ).devices
-    var seen = Set<String>()
-    var all = [AVCaptureDevice]()
-    for d in (muxed + video) {
-        if !seen.contains(d.uniqueID) {
-            seen.insert(d.uniqueID)
-            all.append(d)
+    if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
+        let sem = DispatchSemaphore(value: 0)
+        AVCaptureDevice.requestAccess(for: .video) { _ in sem.signal() }
+        _ = sem.wait(timeout: .now() + 15.0)
+    }
+    // Dar margen al daemon CoreMediaIO para publicar el feed USB del iPhone
+    for _ in 1...6 {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        let all = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.external],
+            mediaType: nil,
+            position: .unspecified
+        ).devices
+        let uLow = udid.lowercased().replacingOccurrences(of: "-", with: "")
+        if !uLow.isEmpty {
+            let exact = all.filter {
+                let idNorm = $0.uniqueID.lowercased().replacingOccurrences(of: "-", with: "")
+                return idNorm.contains(uLow) || $0.localizedName.lowercased().contains(udid.lowercased())
+            }
+            if !exact.isEmpty { return exact }
         }
-    }
-    let uLow = udid.lowercased().replacingOccurrences(of: "-", with: "")
-    if !uLow.isEmpty {
-        let exact = all.filter {
-            let idNorm = $0.uniqueID.lowercased().replacingOccurrences(of: "-", with: "")
-            return idNorm.contains(uLow) || $0.localizedName.lowercased().contains(udid.lowercased())
+        let iphones = all.filter {
+            let n = $0.localizedName.lowercased()
+            let m = $0.modelID.lowercased()
+            return n.contains("iphone") || n.contains("ipad") || m.contains("ios")
         }
-        if !exact.isEmpty { return exact }
+        if !iphones.isEmpty { return iphones }
     }
-    let iphones = all.filter {
-        let n = $0.localizedName.lowercased()
-        let m = $0.modelID.lowercased()
-        return n.contains("iphone") || n.contains("ipad") || m.contains("ios")
-    }
-    return iphones
+    return []
 }
 
 class FrameGrabber: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {

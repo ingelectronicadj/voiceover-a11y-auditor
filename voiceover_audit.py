@@ -219,7 +219,8 @@ def main():
     ap.add_argument("--doctor", action="store_true", help="verifica el entorno (macOS, iPhone fisico USB / Xcode simctl, OCR, app, red) y sale")
     ap.add_argument("--list-devices", action="store_true", help="lista los iPhones fisicos (devicectl) y simuladores iOS disponibles en Xcode y sale")
     ap.add_argument("--list-sims", action="store_true", help="alias de --list-devices")
-    ap.add_argument("--real-device", action="store_true", help="exige ejecutar sobre un iPhone fisico conectado por USB/Wi-Fi (instala .ipa directo con devicectl y captura video/pantalla real via CoreMediaIO/AVFoundation)")
+    ap.add_argument("--real-device", action="store_true", help="exige ejecutar sobre un iPhone fisico conectado por USB/Wi-Fi (instala .ipa directo y captura video/pantalla real via CoreMediaIO/AVFoundation)")
+    ap.add_argument("--manual", action="store_true", help="modo interactivo por USB en iPhone fisico (sin requerir Modo Desarrollador): desliza con VoiceOver real en el telefono mientras se graban pasos y video")
     ap.add_argument("--list-apps", action="store_true", help="lista las apps instaladas en el iPhone fisico o simulador activo y sale")
     ap.add_argument("--ipa", metavar="IPA_OR_APP", help="instala un archivo .ipa (directo en iPhone fisico con devicectl, o adaptado a Simulator en Apple Silicon) o .app")
     ap.add_argument("--sync-bundle-dir", metavar="DIR", help="sincroniza una carpeta local de bundle híbrido en la app del simulador y la relanza antes de auditar")
@@ -492,14 +493,18 @@ def main():
                     raw_usb_rec = live_dst
                     print("      [record] grabando video en vivo del iPhone fisico por USB (CoreMediaIO / AVFoundation)...")
             try:
-                print("[1/2] Ejecutando barrido lineal de VoiceOver en %s (%s)..." % (env_info["name"], env_info["sdk"]))
-                steps, tree_nodes, visited = ios_client.run_bridge_walk(
-                    cur_out,
-                    max_steps=max_steps,
-                    delay=args.delay,
-                    backward=args.backward,
-                    test_modals=args.test_modals,
-                )
+                if getattr(args, "manual", False) and ios_client.is_physical:
+                    ocr_b = ensure_ocr_binary()
+                    steps, tree_nodes, visited = ios_client.run_manual_usb_walk(cur_out, ocr_b, max_steps=max_steps)
+                else:
+                    print("[1/2] Ejecutando barrido lineal de VoiceOver en %s (%s)..." % (env_info["name"], env_info["sdk"]))
+                    steps, tree_nodes, visited = ios_client.run_bridge_walk(
+                        cur_out,
+                        max_steps=max_steps,
+                        delay=args.delay,
+                        backward=args.backward,
+                        test_modals=args.test_modals,
+                    )
             finally:
                 if raw_usb_rec:
                     saved_usb = ios_client.stop_screenrecord()

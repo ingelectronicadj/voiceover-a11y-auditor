@@ -692,6 +692,81 @@ class IosClient:
         except Exception:
             return {"ok": False}
 
+    def run_manual_usb_walk(self, out_dir, ocr_bin, max_steps=50, poll_sec=0.85, idle_timeout=18.0):
+        """Modo interactivo --manual sobre iPhone fisico por USB (no requiere Modo Desarrollador):
+        el evaluador desliza con el dedo con VoiceOver real + Panel de subtitulos activo en el iPhone,
+        y la herramienta captura cada cambio de subtitulo como un paso en `img/step_NNN.png`."""
+        from .vision import ocr_step_info
+
+        img_dir = os.path.join(out_dir, "img")
+        os.makedirs(img_dir, exist_ok=True)
+        print("      [manual iPhone USB] Desliza con VoiceOver en tu iPhone (con 'Panel de subtitulos' activo).")
+        print("      [manual iPhone USB] Se detendra solo tras %.0f s sin cambios o al llegar a %d pasos (Ctrl+C para terminar antes)." % (idle_timeout, max_steps))
+        steps = []
+        tree_nodes = []
+        visited = set()
+        last_utt = None
+        last_change = time.time()
+        probe_png = os.path.join(img_dir, "_usb_probe.png")
+        try:
+            while len(steps) < max_steps:
+                self.screencap_png(probe_png)
+                if not os.path.isfile(probe_png):
+                    time.sleep(poll_sec)
+                    continue
+                info = ocr_step_info(ocr_bin, probe_png)
+                utt = (info.get("utterance") or "").strip()
+                if utt and utt != last_utt:
+                    step_num = len(steps) + 1
+                    dst = os.path.join(img_dir, "step_%03d.png" % step_num)
+                    shutil.copy2(probe_png, dst)
+                    lbl = utt.split(",")[0].strip()
+                    nd = {
+                        "text": lbl,
+                        "desc": utt,
+                        "value": "",
+                        "cls": "VoiceOverReal",
+                        "native_cls": "UIAccessibilityElement",
+                        "traits": [],
+                        "rid": "",
+                        "hint": "",
+                        "clickable": any(w in utt.lower() for w in ("button", "botón", "link", "vínculo", "enlace", "tab", "pestaña")),
+                        "focusable": True,
+                        "checked": "true" if any(w in utt.lower() for w in ("selected", "seleccionado", "checked")) else "false",
+                        "bounds": info.get("box"),
+                        "pkg": "",
+                    }
+                    steps.append({
+                        "i": step_num,
+                        "png": dst,
+                        "box": info.get("box"),
+                        "node": nd,
+                        "label": lbl,
+                        "utterance": utt,
+                        "raw_caption": utt,
+                        "page_title": info.get("page_title") or "",
+                        "is_skeleton": bool(info.get("is_skeleton")),
+                        "screen_change": False,
+                        "is_modal": False,
+                    })
+                    tree_nodes.append(nd)
+                    print("      %3d. %s | VoiceOver real: %s" % (step_num, lbl[:40], utt[:75]))
+                    last_utt = utt
+                    last_change = time.time()
+                elif steps and (time.time() - last_change) >= idle_timeout:
+                    print("      [manual iPhone USB] %.0f s sin nuevos pasos -> cerrando recorrido (%d pasos)." % (idle_timeout, len(steps)))
+                    break
+                time.sleep(poll_sec)
+        except KeyboardInterrupt:
+            print("\n      [manual iPhone USB] finalizado por usuario (%d pasos)." % len(steps))
+        finally:
+            try:
+                if os.path.exists(probe_png):
+                    os.remove(probe_png)
+            except OSError:
+                pass
+        return steps, tree_nodes, visited
+
     def run_bridge_walk(self, out_dir, max_steps=80, delay=0.75, backward=False, test_modals=False):
         """Ejecuta el barrido lineal de VoiceOver via vo_bridge (iPhone fisico USB o Xcode Simulator)."""
         binpath = self.ensure_bridge_binary()

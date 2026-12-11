@@ -2,6 +2,13 @@
 
 Todas las mejoras relevantes de la herramienta de auditoría lineal de accesibilidad con iOS VoiceOver y Xcode se registran en este archivo siguiendo [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/) y [Semantic Versioning](https://semver.org/lang/es/).
 
+## [0.12.2] - 2026-12-11
+
+### Añadido
+- **Modo interactivo `--manual` sobre iPhone fisico por USB sin requerir Modo Desarrollador (`vo_usb_capture.swift`, `vo_audit/vision.py`, `vo_audit/ios_client.py`, `voiceover_audit.py`)**:
+  - Permite recorrer cualquier pantalla deslizando con el dedo y VoiceOver nativo real en el iPhone (con *Panel de subtitulos* activo), grabando video H.264 `1170x2532` en vivo por USB (`vo_usb_capture record`), extrayendo cada locucion real del panel inferior por OCR (`Vision.framework`) y generando `report.html`, `findings.json` y clips MP4 sin reiniciar el telefono ni habilitar `DeveloperDiskImage`.
+  - Corrige `findIOSCaptureDevices` en `vo_usb_capture.swift` (`mediaType: nil` + solicitud de permiso `AVCaptureDevice.requestAccess(for: .video)`).
+
 ## [0.12.1] - 2026-12-11
 
 ### Mejorado

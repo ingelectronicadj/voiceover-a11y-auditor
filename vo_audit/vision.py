@@ -115,7 +115,7 @@ def ocr_step_info(ocr_bin, png_path, bar_y=None):
         ).stdout
     except Exception:
         return {"utterance": "", "raw_caption": "", "page_title": "", "is_skeleton": False, "box": None}
-    hdr_lines, body_lines = [], []
+    hdr_lines, body_lines, cap_lines = [], [], []
     box = None
     for ln in out.splitlines():
         if ln.startswith("BOX\t"):
@@ -137,15 +137,20 @@ def ocr_step_info(ocr_bin, png_path, bar_y=None):
         if 0.05 <= cy <= 0.185:
             if len(txt.strip(" <xX•·")) >= 3:
                 hdr_lines.append((cy, x, txt))
-        elif 0.185 < cy < 0.85:
+        elif 0.185 < cy < 0.855:
             if len(txt.strip(" •·.,:")) >= 2:
                 body_lines.append((cy, txt))
+        elif 0.855 <= cy <= 0.99:
+            if len(txt.strip(" •·.,:")) >= 2:
+                cap_lines.append((round(cy, 2), x, txt))
     hdr_lines.sort()
+    cap_lines.sort()
     page_title = " ".join(t for _, _, t in hdr_lines).strip()
+    caption_utt = " ".join(t for _, _, t in cap_lines).strip()
     is_skeleton = bool(page_title and len(body_lines) == 0)
     return {
-        "utterance": "",
-        "raw_caption": "",
+        "utterance": caption_utt,
+        "raw_caption": caption_utt,
         "page_title": page_title,
         "is_skeleton": is_skeleton,
         "box": box,
