@@ -120,6 +120,112 @@ func takeSimScreenshot(udid: String, path: String) {
     p.waitUntilExit()
 }
 
+func drawAuthenticVoiceOverOverlay(pngPath: String, box: [Int]?, caption: String) {
+    guard let nsImg = NSImage(contentsOfFile: pngPath),
+          let srcCG = nsImg.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+        return
+    }
+    let w = srcCG.width
+    let h = srcCG.height
+    let cs = CGColorSpaceCreateDeviceRGB()
+    guard let ctx = CGContext(
+        data: nil,
+        width: w,
+        height: h,
+        bitsPerComponent: 8,
+        bytesPerRow: w * 4,
+        space: cs,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ) else {
+        return
+    }
+
+    ctx.draw(srcCG, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+    NSGraphicsContext.saveGraphicsState()
+    let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
+    NSGraphicsContext.current = nsCtx
+
+    // 1. Cursor autentico de iOS VoiceOver: negro solido redondeado con ribete blanco exterior/interior y centro transparente
+    if let b = box, b.count == 4 {
+        let pad: CGFloat = 6.0
+        let rx = max(4.0, CGFloat(b[0]) - pad)
+        let rw = min(CGFloat(w) - rx - 4.0, CGFloat(b[2] - b[0]) + pad * 2.0)
+        let topY = max(4.0, CGFloat(b[1]) - pad)
+        let rh = min(CGFloat(h) - topY - 4.0, CGFloat(b[3] - b[1]) + pad * 2.0)
+        // CoreGraphics tiene origen bottom-left
+        let cgY = CGFloat(h) - topY - rh
+        let focusRect = CGRect(x: rx, y: cgY, width: max(20.0, rw), height: max(20.0, rh))
+        let radius = min(18.0, min(focusRect.width, focusRect.height) * 0.28)
+
+        let outerWhite = NSBezierPath(roundedRect: focusRect.insetBy(dx: -4.0, dy: -4.0), xRadius: radius + 4.0, yRadius: radius + 4.0)
+        outerWhite.lineWidth = 4.0
+        NSColor(calibratedWhite: 1.0, alpha: 0.96).setStroke()
+        outerWhite.stroke()
+
+        let blackRing = NSBezierPath(roundedRect: focusRect, xRadius: radius, yRadius: radius)
+        blackRing.lineWidth = 9.0
+        NSColor(calibratedWhite: 0.04, alpha: 0.98).setStroke()
+        blackRing.stroke()
+
+        let innerWhite = NSBezierPath(roundedRect: focusRect.insetBy(dx: 4.5, dy: 4.5), xRadius: max(4.0, radius - 4.0), yRadius: max(4.0, radius - 4.0))
+        innerWhite.lineWidth = 2.5
+        NSColor(calibratedWhite: 1.0, alpha: 0.92).setStroke()
+        innerWhite.stroke()
+    }
+
+    // 2. Panel de subtitulos inferior estilo iOS VoiceOver (oscuro translucido redondeado con texto blanco)
+    let cleanCap = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !cleanCap.isEmpty {
+        let marginX = CGFloat(w) * 0.035
+        let panelW = CGFloat(w) - marginX * 2.0
+        let fontSize = max(24.0, CGFloat(w) * 0.029)
+        let font = NSFont.systemFont(ofSize: fontSize, weight: .medium)
+        let para = NSMutableParagraphStyle()
+        para.alignment = .left
+        para.lineBreakMode = .byWordWrapping
+        para.lineSpacing = 4.0
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: NSColor.white,
+            .paragraphStyle: para
+        ]
+        let textMaxW = panelW - 56.0
+        let bound = (cleanCap as NSString).boundingRect(
+            with: NSSize(width: textMaxW, height: CGFloat(h) * 0.20),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: attrs
+        )
+        let panelH = max(fontSize * 2.2, min(CGFloat(h) * 0.19, ceil(bound.height) + 44.0))
+        let panelY = CGFloat(h) * 0.032
+        let panelRect = CGRect(x: marginX, y: panelY, width: panelW, height: panelH)
+
+        let bgPath = NSBezierPath(roundedRect: panelRect, xRadius: 28.0, yRadius: 28.0)
+        NSColor(calibratedRed: 0.08, green: 0.08, blue: 0.10, alpha: 0.88).setFill()
+        bgPath.fill()
+        bgPath.lineWidth = 2.0
+        NSColor(calibratedWhite: 1.0, alpha: 0.22).setStroke()
+        bgPath.stroke()
+
+        let textRect = CGRect(
+            x: panelRect.origin.x + 28.0,
+            y: panelRect.origin.y + (panelH - min(panelH - 28.0, ceil(bound.height))) / 2.0,
+            width: textMaxW,
+            height: min(panelH - 24.0, ceil(bound.height) + 6.0)
+        )
+        (cleanCap as NSString).draw(in: textRect, withAttributes: attrs)
+    }
+
+    NSGraphicsContext.restoreGraphicsState()
+
+    if let outCG = ctx.makeImage() {
+        let rep = NSBitmapImageRep(cgImage: outCG)
+        if let pngData = rep.representation(using: .png, properties: [:]) {
+            try? pngData.write(to: URL(fileURLWithPath: pngPath))
+        }
+    }
+}
+
 class AuditDelegate: NSObject {
     var connected = false
     var lastFocus: NSObject? = nil
@@ -237,6 +343,17 @@ func setInspectorOverlay(_ sim: NSObject, enabled: Bool) {
         }
     }
     RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+}
+
+func setVisualHighlightOnly(_ sim: NSObject, enabled: Bool) {
+    typealias BoolFn = @convention(c) (AnyObject, Selector, Bool) -> Void
+    for sname in ["setInspectorShowVisuals:", "enableHighlight:"] {
+        let s = NSSelectorFromString(sname)
+        if let imp = sim.method(for: s) {
+            unsafeBitCast(imp, to: BoolFn.self)(sim, s, enabled)
+        }
+    }
+    RunLoop.current.run(until: Date().addingTimeInterval(0.08))
 }
 
 func moveFocus(_ sim: NSObject, direction: Int, allowContainers: Bool = false, allowNonAX: Bool = false) {
@@ -773,9 +890,17 @@ if cmd == "walk" {
 
         let pngName = String(format: "step_%03d.png", stepNum)
         let pngPath = (imgDir as NSString).appendingPathComponent(pngName)
-        takeSimScreenshot(udid: udid, path: pngPath)
+        let tmpHlPath = (imgDir as NSString).appendingPathComponent("_hl_probe.png")
+        takeSimScreenshot(udid: udid, path: tmpHlPath)
 
-        let (box, curScreenSig, pageTitle, isSkeleton) = detectHighlightAndScreenSig(pngPath: pngPath)
+        let (box, curScreenSig, pageTitle, isSkeleton) = detectHighlightAndScreenSig(pngPath: tmpHlPath)
+        try? FileManager.default.removeItem(atPath: tmpHlPath)
+
+        // Capturar frame limpio sin el tinte verde del Inspector y pintar cursor autentico de VoiceOver
+        setVisualHighlightOnly(sim, enabled: false)
+        takeSimScreenshot(udid: udid, path: pngPath)
+        setVisualHighlightOnly(sim, enabled: true)
+
         var screenChange = false
         if !prevScreenSig.isEmpty && curScreenSig.count == prevScreenSig.count {
             let diff = zip(prevScreenSig, curScreenSig).map { abs($0 - $1) }.reduce(0, +) / curScreenSig.count
@@ -786,6 +911,7 @@ if cmd == "walk" {
         }
 
         let utt = !spk.isEmpty ? spk : cap
+        drawAuthenticVoiceOverOverlay(pngPath: pngPath, box: box, caption: utt)
         let boxKey = box != nil ? "\(box![0]),\(box![1]),\(box![2]),\(box![3])" : "nobox"
         let sigKey = "\(utt)|\(ident)|\(lbl)|\(boxKey)"
 
@@ -886,7 +1012,8 @@ if cmd == "walk" {
         } else if !uLow.contains("link") {
             linkListStreak = 0
         }
-        if testModals && !utt.isEmpty && !testedModals.contains(utt) && (
+        let isDisabledControl = uLow.contains("not enabled") || uLow.contains("desactivad") || uLow.contains("inhabilitad") || uLow.contains("dimmed")
+        if testModals && !isDisabledControl && !utt.isEmpty && !testedModals.contains(utt) && (
             uLow.contains("más información sobre") ||
             uLow.contains("more information on") ||
             uLow.contains("select your linked account") ||
@@ -909,11 +1036,17 @@ if cmd == "walk" {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.8))
                 stepNum += 1
                 let mPng = (imgDir as NSString).appendingPathComponent(String(format: "step_%03d.png", stepNum))
+                let tmpMHl = (imgDir as NSString).appendingPathComponent("_hl_modal.png")
+                takeSimScreenshot(udid: udid, path: tmpMHl)
+                let (mBox, _, mTitle, mSkel) = detectHighlightAndScreenSig(pngPath: tmpMHl)
+                try? FileManager.default.removeItem(atPath: tmpMHl)
+                setVisualHighlightOnly(sim, enabled: false)
                 takeSimScreenshot(udid: udid, path: mPng)
-                let (mBox, _, mTitle, mSkel) = detectHighlightAndScreenSig(pngPath: mPng)
+                setVisualHighlightOnly(sim, enabled: true)
                 let mFocus = del.lastFocus
                 let mDet = mFocus != nil ? fetchFocusDetails(sim, focus: mFocus!) : [:]
                 let mUtt = (mDet["spoken"] as? String) ?? (mDet["caption"] as? String) ?? mTitle
+                drawAuthenticVoiceOverOverlay(pngPath: mPng, box: mBox, caption: mUtt)
                 stepsOut.append([
                     "i": stepNum,
                     "png": mPng,

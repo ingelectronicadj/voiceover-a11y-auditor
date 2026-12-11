@@ -180,6 +180,46 @@ def generate_finding_clips(steps, by_rule, out_dir, probes=None):
     return rule_clips, probe_clips
 
 
+def generate_full_walk_video(steps, out_dir, title="Recorrido VoiceOver"):
+    """Sintetiza video/live_walk.mp4 a partir de las capturas paso a paso (con cursor negro/blanco
+    y panel de subtitulos estilo iOS VoiceOver, sin el tinte verde del Inspector de Xcode)."""
+    binpath = ensure_video_binary()
+    if not binpath or not steps:
+        return None
+    vid_dir = os.path.join(out_dir, "video")
+    os.makedirs(vid_dir, exist_ok=True)
+    slides = []
+    total = len(steps)
+    for s in steps:
+        p = s.get("png") or ""
+        if not os.path.isfile(p):
+            continue
+        utt = (s.get("utterance") or s.get("label") or "").strip()
+        slides.append({
+            "png": p,
+            "label": 'VoiceOver: "%s"' % utt[:95] if utt else "(sin anuncio)",
+            "badge": "PASO #%d/%d" % (s.get("i", 0), total),
+            "isFlagged": False,
+            "durationSec": 1.15,
+        })
+    if not slides:
+        return None
+    out_mp4 = os.path.join(vid_dir, "live_walk.mp4")
+    built = _run_video_spec(
+        binpath,
+        {
+            "mode": "slides",
+            "output": out_mp4,
+            "title": title,
+            "maxHeight": 1240,
+            "maxWidth": 1360,
+            "fps": 10,
+            "slides": slides,
+        },
+    )
+    return os.path.relpath(built, out_dir) if built else None
+
+
 def _collect_rules_from_saved(saved_data, dir_path):
     """Extrae el mapa rule_key -> [(step_i, issue_msg)] desde un steps.json guardado."""
     from .rules import analyze_sequence_issues, node_issues, text_a11y_issues

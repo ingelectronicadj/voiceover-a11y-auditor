@@ -2,6 +2,13 @@
 
 Todas las mejoras relevantes de la herramienta de auditoría lineal de accesibilidad con iOS VoiceOver y Xcode se registran en este archivo siguiendo [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/) y [Semantic Versioning](https://semver.org/lang/es/).
 
+## [0.11.1] - 2026-12-11
+
+### Corregido
+- **Cursor visual y panel de subtitulos fieles a iOS VoiceOver real (`vo_bridge.swift`, `vo_audit/video.py`, `voiceover_audit.py`)**:
+  - Elimina el relleno verde menta del `Accessibility Inspector` de Xcode en las capturas y videos finales (usandolo unicamente en un buffer temporal para extraer la geometria `box`) y renderiza sobre el fotograma limpio el **cursor autentico de iOS VoiceOver** (doble anillo redondeado negro intenso con ribete blanco exterior/interior de alto contraste y centro 100% transparente) junto al **panel de subtitulos inferior oscuro translucido** de iOS VoiceOver.
+  - `--record` sintetiza `video/live_walk.mp4` directamente a partir de los fotogramas con el cursor y subtitulo estilo iOS VoiceOver, y `--test-modals` omite botones deshabilitados (`Not Enabled` / `Desactivado`).
+
 ## [0.11.0] - 2026-12-11
 
 ### Corregido

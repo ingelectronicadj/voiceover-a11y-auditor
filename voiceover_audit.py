@@ -473,10 +473,6 @@ def main():
             ka_interval = cfg["keep_alive_sec"] if args.keep_alive is None else args.keep_alive
             ka_stop = start_keep_alive(cfg, ka_interval) if ka_interval and ka_interval > 0 else None
             live_video_rel = None
-            if getattr(args, "record", False):
-                live_dst = os.path.join(cur_out, "video", "live_walk.mp4")
-                print("      [record] iniciando grabacion en vivo del simulador (simctl recordVideo)...")
-                ios_client.start_screenrecord(live_dst)
             try:
                 print("[1/2] Ejecutando barrido lineal de VoiceOver en %s (%s)..." % (env_info["name"], env_info["sdk"]))
                 steps, tree_nodes, visited = ios_client.run_bridge_walk(
@@ -487,14 +483,16 @@ def main():
                     test_modals=args.test_modals,
                 )
             finally:
-                if getattr(args, "record", False):
-                    saved_live = ios_client.stop_screenrecord()
-                    if saved_live:
-                        live_video_rel = os.path.relpath(saved_live, cur_out)
-                        print("      [record] video en vivo guardado -> %s" % saved_live)
                 if ka_stop:
                     ka_stop.set()
                 ios_client.reset_overlay()
+
+            if getattr(args, "record", False) and steps:
+                from vo_audit.video import generate_full_walk_video
+
+                live_video_rel = generate_full_walk_video(steps, cur_out, title=v_spec.get("title") or "VoiceOver Walk")
+                if live_video_rel:
+                    print("      [record] recorrido VoiceOver guardado -> %s" % os.path.join(cur_out, live_video_rel))
 
             for s in steps:
                 if dom_snapshot and not s.get("dom"):
