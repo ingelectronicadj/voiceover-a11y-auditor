@@ -114,9 +114,12 @@ class IosClient:
         loc = self._simctl(["spawn", self.device, "defaults", "read", "Apple Global Domain", "AppleLocale"]).strip()
         if not loc or "does not exist" in loc:
             loc = "es_AR"
+        sim_label = self.device_name or "iPhone Simulator"
+        if "simulator" not in sim_label.lower():
+            sim_label = "%s (Xcode Simulator)" % sim_label
         return {
             "device": self.device,
-            "name": self.device_name or "iPhone Simulator",
+            "name": sim_label,
             "sdk": "iOS %s" % (self.os_version or "?"),
             "locale": loc.replace("_", "-"),
         }

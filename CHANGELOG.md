@@ -2,6 +2,14 @@
 
 Todas las mejoras relevantes de la herramienta de auditoría lineal de accesibilidad con iOS VoiceOver y Xcode se registran en este archivo siguiendo [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/) y [Semantic Versioning](https://semver.org/lang/es/).
 
+## [0.11.0] - 2026-12-11
+
+### Corregido
+- **Calibracion de fidelidad de Xcode iOS Simulator frente a VoiceOver real en dispositivo fisico (`vo_bridge.swift`, `vo_audit/ios_client.py`)**:
+  - **Sincronizacion de foco WebKit previa a `AXPress` (`syncWebKitFocusBeforeActivate`)**: en un iPhone fisico con `VoiceOverTouch`, activar un `<button>` o control interactivo dentro de `WKWebView` sincroniza primero el foco sobre ese elemento antes del clic, mientras que el `Accessibility Inspector` del Simulador invocaba `AXAction-2010` dejando `document.activeElement` en `BODY` (generando falsos positivos de perdida de retorno de foco al cerrar modales/drawers montados). Ahora `activateFocusedElement` y `--test-modals` enfocan previamente el control objetivo en `WKWebView` igualando el ciclo de foco de un iPhone fisico.
+  - **Traduccion de `AXValue` booleano `0/1` en radios/toggles (`fetchFocusDetails`)**: convierte las tuplas crudas de `UIAccessibility` del Inspector (`", 0, Toggle"` / `", 0, Activar/desactivar"`) a la locucion equivalente de iOS VoiceOver (`"unchecked, radio button"` / `"no seleccionado, boton de opcion"` y `"checked"` / `"seleccionado"`), evitando falsos positivos sobre controles `<input type="radio">` nativos.
+  - **Identificacion explicita del entorno en reportes (`preflight_check`)**: rotula siempre el dispositivo con `(Xcode Simulator)` en la cabecera y metadatos cuando la corrida proviene del Simulador de Xcode.
+
 ## [0.10.0] - 2026-12-09
 
 ### Añadido

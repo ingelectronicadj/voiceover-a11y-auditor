@@ -334,10 +334,68 @@ func fetchFocusDetails(_ sim: NSObject, focus: NSObject) -> [String: Any] {
     while pending > 0 && Date() < waitUntil {
         RunLoop.current.run(until: Date().addingTimeInterval(0.04))
     }
+    let valStr = ((details["value"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let trArr = (details["traits"] as? [String]) ?? []
+    let trJoined = trArr.joined(separator: " ").lowercased()
+    let isToggleTrait = trJoined.contains("toggle") || trJoined.contains("activar/desactivar") || trJoined.contains("conmutador")
+    if isToggleTrait && (valStr == "0" || valStr == "1") {
+        let isSpanish = trJoined.contains("activar/desactivar") || trJoined.contains("conmutador") || caption.lowercased().contains("activar/desactivar")
+        let stateWord = (valStr == "1")
+            ? (isSpanish ? "seleccionado, botón de opción" : "checked, radio button")
+            : (isSpanish ? "no seleccionado, botón de opción" : "unchecked, radio button")
+        for key in ["spoken", "caption"] {
+            if let raw = details[key] as? String, !raw.isEmpty {
+                let cleaned = raw.replacingOccurrences(
+                    of: #",\s*[01]\s*,\s*(Toggle|Activar/desactivar|Conmutador)"#,
+                    with: ", \(stateWord)",
+                    options: [.regularExpression, .caseInsensitive]
+                )
+                details[key] = cleaned
+            }
+        }
+    }
     return details
 }
 
-func activateFocusedElement(_ sim: NSObject, focus: NSObject) -> Bool {
+func syncWebKitFocusBeforeActivate(udid: String, labelHint: String) {
+    let clean = labelHint
+        .replacingOccurrences(of: "\"", with: "")
+        .replacingOccurrences(of: "\\", with: "")
+        .replacingOccurrences(of: "\n", with: " ")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !clean.isEmpty else { return }
+    // En un iPhone fisico, VoiceOverTouch sincroniza el foco sobre el control interactivo en WKWebView
+    // antes de despachar el evento de activacion; el AXInspector del Simulador no lo hace por si solo.
+    let js = """
+    (() => {
+      const full = "\(clean)".toLowerCase();
+      const head = full.split(',')[0].trim();
+      const needles = [head, full].filter(Boolean);
+      const openDlg = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"]')).find(d => d.getBoundingClientRect().width > 40);
+      const roots = openDlg ? [openDlg, document] : [document];
+      for (const r of roots) {
+        const cands = Array.from(r.querySelectorAll('button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [role="button"], [role="tab"], [tabindex]:not([tabindex="-1"])'));
+        for (const n of needles) {
+          const hit = cands.find(el => {
+            const al = (el.getAttribute('aria-label') || '').trim().toLowerCase();
+            const tx = (el.innerText || '').trim().toLowerCase();
+            return (al && (al === n || al.includes(n) || n.includes(al))) || (tx && (tx === n || tx.includes(n)));
+          });
+          if (hit && typeof hit.focus === 'function') {
+            hit.focus({ preventScroll: true });
+            return 'focused';
+          }
+        }
+      }
+      return 'no-match';
+    })()
+    """
+    _ = evaluateWKWebViewJS(udid: udid, jsExpr: js)
+}
+
+func activateFocusedElement(_ sim: NSObject, focus: NSObject, udid: String = "booted", labelHint: String = "") -> Bool {
+    let hint = !labelHint.isEmpty ? labelHint : ((focus.value(forKey: "captionText") as? String) ?? "")
+    syncWebKitFocusBeforeActivate(udid: udid, labelHint: hint)
     guard let el = focus.value(forKey: "element") as? NSObject,
           let secs = focus.value(forKey: "inspectorSections") as? [NSObject],
           let propCls = objc_getClass("XRCInspectorProperty") as? NSObject.Type else {
@@ -606,7 +664,7 @@ if cmd == "tap-element" {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.7))
                 if let f = del.lastFocus {
                     matchedCaption = (f.value(forKey: "captionText") as? String) ?? ""
-                    activated = activateFocusedElement(sim, focus: f)
+                    activated = activateFocusedElement(sim, focus: f, udid: udid, labelHint: matchedCaption)
                     RunLoop.current.run(until: Date().addingTimeInterval(0.8))
                 }
             }
@@ -627,7 +685,7 @@ if cmd == "tap-element" {
             let blob = "\(cap) \(lbl) \(ident)".lowercased()
             if blob.contains(matchTxt) {
                 matchedCaption = cap
-                activated = activateFocusedElement(sim, focus: f)
+                activated = activateFocusedElement(sim, focus: f, udid: udid, labelHint: !lbl.isEmpty ? lbl : cap)
                 RunLoop.current.run(until: Date().addingTimeInterval(0.8))
                 break
             }
@@ -843,9 +901,9 @@ if cmd == "walk" {
             let cleanTarget = (lbl.isEmpty ? utt : lbl).replacingOccurrences(of: "\"", with: "").replacingOccurrences(of: "\\", with: "").replacingOccurrences(of: "\n", with: " ")
             _ = evaluateWKWebViewJS(
                 udid: udid,
-                jsExpr: "(() => { const q = \"\(cleanTarget)\".toLowerCase(); const btn = Array.from(document.querySelectorAll('button,[role=\"button\"]')).find(b => ((b.getAttribute('aria-label') || b.innerText || '').toLowerCase()).includes(q)); if (btn) { btn.click(); return 'clicked'; } return 'no'; })()"
+                jsExpr: "(() => { const q = \"\(cleanTarget)\".toLowerCase(); const btn = Array.from(document.querySelectorAll('button,[role=\"button\"]')).find(b => ((b.getAttribute('aria-label') || b.innerText || '').toLowerCase()).includes(q)); if (btn) { btn.focus({ preventScroll: true }); btn.click(); return 'clicked'; } return 'no'; })()"
             )
-            if activateFocusedElement(sim, focus: f) || true {
+            if activateFocusedElement(sim, focus: f, udid: udid, labelHint: cleanTarget) || true {
                 RunLoop.current.run(until: Date().addingTimeInterval(2.0))
                 moveFocus(sim, direction: 5)
                 RunLoop.current.run(until: Date().addingTimeInterval(0.8))
@@ -873,7 +931,7 @@ if cmd == "walk" {
                 // Intentar cerrar modal por WKWebView o accion accesible
                 _ = evaluateWKWebViewJS(
                     udid: udid,
-                    jsExpr: "(() => { const el = document.querySelector('button[aria-label=\"Cerrar\"],button[aria-label=\"Close\"],button[data-testid*=\"close\"]'); if (el) { el.click(); return 'closed'; } return 'no'; })()"
+                    jsExpr: "(() => { const el = document.querySelector('button[aria-label=\"Cerrar\"],button[aria-label=\"Close\"],button[data-testid*=\"close\"]'); if (el) { el.focus({ preventScroll: true }); el.click(); return 'closed'; } return 'no'; })()"
                 )
                 RunLoop.current.run(until: Date().addingTimeInterval(1.4))
             }
