@@ -2,6 +2,12 @@
 
 Todas las mejoras relevantes de la herramienta de auditoría lineal de accesibilidad con iOS VoiceOver y Xcode se registran en este archivo siguiendo [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/) y [Semantic Versioning](https://semver.org/lang/es/).
 
+## [0.13.2] - 2026-12-11
+
+### Añadido
+- **Grabacion de audio digital AAC de la voz real de iOS VoiceOver en `vo_usb_capture watch` (`vo_usb_capture.swift`)**:
+  - Aprovecha el stream `.muxed` USB del iPhone fisico (`AVCaptureAudioDataOutput` + `AVAssetWriterInput` AAC 48 kHz estereo) para que `video/live_walk.mp4` en modo `--real-device --manual` incluya tanto la pantalla Retina `1170x2532` como el audio digital limpio de la voz real de VoiceOver.
+
 ## [0.13.1] - 2026-12-11
 
 ### Añadido

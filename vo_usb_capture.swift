@@ -72,12 +72,13 @@ class FrameGrabber: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     }
 }
 
-class ContinuousVoiceOverWatcher: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
+class ContinuousVoiceOverWatcher: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
     let imgDir: String
     let maxSteps: Int
     let ciCtx = CIContext()
     var writer: AVAssetWriter?
     var writerInput: AVAssetWriterInput?
+    var audioInput: AVAssetWriterInput?
     var startedSession = false
     var lastAnalysisTime: CFAbsoluteTime = 0
     var pendingCaption: String = ""
@@ -110,8 +111,20 @@ class ContinuousVoiceOverWatcher: NSObject, AVCaptureVideoDataOutputSampleBuffer
                 ]
                 let inp = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
                 inp.expectsMediaDataInRealTime = true
+                let audSettings: [String: Any] = [
+                    AVFormatIDKey: kAudioFormatMPEG4AAC,
+                    AVSampleRateKey: 48_000,
+                    AVNumberOfChannelsKey: 2,
+                    AVEncoderBitRateKey: 128_000
+                ]
+                let aInp = AVAssetWriterInput(mediaType: .audio, outputSettings: audSettings)
+                aInp.expectsMediaDataInRealTime = true
                 if w.canAdd(inp) {
                     w.add(inp)
+                    if w.canAdd(aInp) {
+                        w.add(aInp)
+                        self.audioInput = aInp
+                    }
                     w.startWriting()
                     self.writer = w
                     self.writerInput = inp
@@ -122,6 +135,13 @@ class ContinuousVoiceOverWatcher: NSObject, AVCaptureVideoDataOutputSampleBuffer
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard !finishedByMaxSteps else { return }
+
+        if output is AVCaptureAudioDataOutput {
+            if let aInp = audioInput, startedSession, CMSampleBufferDataIsReady(sampleBuffer), aInp.isReadyForMoreMediaData {
+                aInp.append(sampleBuffer)
+            }
+            return
+        }
 
         // 1. Grabar en tiempo real el stream de video H.264 nativo del iPhone (incluye cursor y panel reales de VoiceOver)
         if let w = writer, let inp = writerInput, CMSampleBufferDataIsReady(sampleBuffer) {
@@ -258,6 +278,7 @@ class ContinuousVoiceOverWatcher: NSObject, AVCaptureVideoDataOutputSampleBuffer
         guard let w = writer, let inp = writerInput else { return }
         if startedSession {
             inp.markAsFinished()
+            audioInput?.markAsFinished()
             let sem = DispatchSemaphore(value: 0)
             w.finishWriting { sem.signal() }
             _ = sem.wait(timeout: .now() + 5.0)
@@ -394,6 +415,12 @@ if cmd == "watch" {
     vOut.setSampleBufferDelegate(watcher, queue: q)
     guard session.canAddOutput(vOut) else { exit(4) }
     session.addOutput(vOut)
+
+    let aOut = AVCaptureAudioDataOutput()
+    aOut.setSampleBufferDelegate(watcher, queue: q)
+    if session.canAddOutput(aOut) {
+        session.addOutput(aOut)
+    }
 
     var shouldStop = false
     signal(SIGINT, SIG_IGN)
