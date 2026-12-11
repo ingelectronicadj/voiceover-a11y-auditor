@@ -34,7 +34,7 @@ func findIOSCaptureDevices(udid: String = "") -> [AVCaptureDevice] {
             position: .unspecified
         ).devices
         let uLow = udid.lowercased().replacingOccurrences(of: "-", with: "")
-        if !uLow.isEmpty {
+        if !uLow.isEmpty && uLow != "physical" && uLow != "booted" {
             let exact = all.filter {
                 let idNorm = $0.uniqueID.lowercased().replacingOccurrences(of: "-", with: "")
                 return idNorm.contains(uLow) || $0.localizedName.lowercased().contains(udid.lowercased())

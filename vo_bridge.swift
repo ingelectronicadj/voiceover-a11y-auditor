@@ -304,7 +304,7 @@ class AuditDelegate: NSObject {
     func device(_ dev: AnyObject?, didAppendAuditLog log: AnyObject?) {}
 }
 
-func connectSimulatorDevice(udid: String, delegate: AuditDelegate) -> NSObject? {
+func connectSimulatorDevice(udid: String, delegate: AuditDelegate, isPhysical: Bool = false) -> NSObject? {
     guard let cls = objc_getClass("XDMDeviceManager") as? NSObject.Type,
           let mgr = cls.perform(NSSelectorFromString("sharedManager"))?.takeUnretainedValue() as? NSObject else {
         return nil
@@ -329,7 +329,10 @@ func connectSimulatorDevice(udid: String, delegate: AuditDelegate) -> NSObject? 
                 targetDev = exact
                 break
             }
-            if udid == "physical", let phys = devs.first(where: { !String(describing: type(of: $0)).contains("SIM") }) {
+            if (udid == "physical" || isPhysical), let phys = devs.first(where: {
+                let tName = String(describing: type(of: $0))
+                return !tName.contains("SIM") && !tName.contains("Local") && !tName.contains("Mac")
+            }) {
                 targetDev = phys
                 break
             }
@@ -775,7 +778,7 @@ if cmd == "reset-overlay" {
     loadXcodeFrameworks()
     let udid = argVal("--udid", default: "booted")
     let del = AuditDelegate()
-    if let sim = connectSimulatorDevice(udid: udid, delegate: del) {
+    if let sim = connectSimulatorDevice(udid: udid, delegate: del, isPhysical: hasFlag("--physical")) {
         setInspectorOverlay(sim, enabled: false)
     }
     print("{\"status\":\"ok\"}")
@@ -789,7 +792,7 @@ if cmd == "tap-element" {
     let coordStr = argVal("--coord")
     let maxSteps = Int(argVal("--steps", default: "40")) ?? 40
     let del = AuditDelegate()
-    guard let sim = connectSimulatorDevice(udid: udid, delegate: del) else {
+    guard let sim = connectSimulatorDevice(udid: udid, delegate: del, isPhysical: hasFlag("--physical")) else {
         print("{\"ok\":false,\"error\":\"simulator_not_connected\"}")
         exit(1)
     }
@@ -858,7 +861,7 @@ if cmd == "walk" {
     try? FileManager.default.createDirectory(atPath: imgDir, withIntermediateDirectories: true)
 
     let del = AuditDelegate()
-    guard let sim = connectSimulatorDevice(udid: udid, delegate: del) else {
+    guard let sim = connectSimulatorDevice(udid: udid, delegate: del, isPhysical: hasFlag("--physical")) else {
         fputs("ERROR: No se pudo conectar con XDMDeviceSIM (\(udid))\n", stderr)
         exit(1)
     }
@@ -925,12 +928,17 @@ if cmd == "walk" {
         let pageTitle: String
         let isSkeleton: Bool
         if isPhys {
-            takeSimScreenshot(udid: udid, path: pngPath, isPhysical: true)
-            let detRes = detectHighlightAndScreenSig(pngPath: pngPath)
+            let tmpPhHl = (imgDir as NSString).appendingPathComponent("_hl_phys.png")
+            takeSimScreenshot(udid: udid, path: tmpPhHl, isPhysical: true)
+            let detRes = detectHighlightAndScreenSig(pngPath: tmpPhHl)
             box = detRes.0
             curScreenSig = detRes.1
             pageTitle = detRes.2
             isSkeleton = detRes.3
+            try? FileManager.default.removeItem(atPath: tmpPhHl)
+            setVisualHighlightOnly(sim, enabled: false)
+            takeSimScreenshot(udid: udid, path: pngPath, isPhysical: true)
+            setVisualHighlightOnly(sim, enabled: true)
         } else {
             let tmpHlPath = (imgDir as NSString).appendingPathComponent("_hl_probe.png")
             takeSimScreenshot(udid: udid, path: tmpHlPath, isPhysical: false)

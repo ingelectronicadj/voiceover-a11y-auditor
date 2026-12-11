@@ -2,6 +2,13 @@
 
 Todas las mejoras relevantes de la herramienta de auditoría lineal de accesibilidad con iOS VoiceOver y Xcode se registran en este archivo siguiendo [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/) y [Semantic Versioning](https://semver.org/lang/es/).
 
+## [0.12.3] - 2026-12-11
+
+### Corregido
+- **Enlace `XDMDevice` y captura Retina sin contencion de camara USB en iPhone fisico (`vo_bridge.swift`, `vo_usb_capture.swift`, `voiceover_audit.py`)**:
+  - En iOS 17+/26+, `XDMDevice` expone el `CoreDevice Identifier` en lugar del `UDID` de hardware; `connectSimulatorDevice(..., isPhysical: true)` resuelve automaticamente el `XDMDevice` fisico conectado excluyendo simuladores y el host local.
+  - Evita abrir dos `AVCaptureSession` simultaneas sobre el feed de video USB del iPhone durante `--real-device --record`, capturando cada fotograma Retina (`1170x2532`) limpio por paso con el cursor y subtitulo de VoiceOver y sintetizando `video/live_walk.mp4`.
+
 ## [0.12.2] - 2026-12-11
 
 ### Añadido
