@@ -487,8 +487,8 @@ def main():
             ka_stop = start_keep_alive(cfg, ka_interval) if ka_interval and ka_interval > 0 else None
             live_video_rel = None
             try:
-                if ios_client.is_physical:
-                    print("[1/2] Capturando VoiceOver NATIVO REAL en %s (%s)..." % (env_info["name"], env_info["sdk"]))
+                if getattr(args, "manual", False) and ios_client.is_physical:
+                    print("[1/2] Capturando VoiceOver NATIVO REAL (modo manual con dedo) en %s (%s)..." % (env_info["name"], env_info["sdk"]))
                     steps, tree_nodes, visited, live_video_rel = ios_client.run_real_voiceover_usb_watch(
                         cur_out,
                         max_steps=max_steps,
@@ -497,7 +497,7 @@ def main():
                     if live_video_rel:
                         print("      [record] video nativo real del iPhone guardado -> %s" % os.path.join(cur_out, live_video_rel))
                 else:
-                    print("[1/2] Ejecutando barrido lineal de VoiceOver en %s (%s)..." % (env_info["name"], env_info["sdk"]))
+                    print("[1/2] Ejecutando barrido lineal automatico en %s (%s)..." % (env_info["name"], env_info["sdk"]))
                     steps, tree_nodes, visited = ios_client.run_bridge_walk(
                         cur_out,
                         max_steps=max_steps,

@@ -670,11 +670,12 @@ class IosClient:
         return binpath
 
     def reset_overlay(self):
-        if self.is_physical:
-            return
         binpath = self.ensure_bridge_binary()
+        cmd = [binpath, "reset-overlay", "--udid", self.device]
+        if self.is_physical:
+            cmd.append("--physical")
         subprocess.run(
-            [binpath, "reset-overlay", "--udid", self.device],
+            cmd,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,

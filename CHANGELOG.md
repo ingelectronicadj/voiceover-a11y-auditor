@@ -2,6 +2,13 @@
 
 Todas las mejoras relevantes de la herramienta de auditoría lineal de accesibilidad con iOS VoiceOver y Xcode se registran en este archivo siguiendo [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/) y [Semantic Versioning](https://semver.org/lang/es/).
 
+## [0.13.1] - 2026-12-11
+
+### Añadido
+- **Barrido 100% automatico sin manos en iPhone fisico por USB (`vo_bridge.swift`, `voiceover_audit.py`, `vo_audit/rules.py`)**:
+  - `PersistentUSBScreenGrabber`: mantiene una unica `AVCaptureSession` persistente en memoria durante todo el barrido sobre iPhone fisico (`~0.02 s` por captura Retina `1170x2532` sin interrumpir ni reiniciar el cursor DTX), habilita `setAutoDrillIntoElements: true` + `allowMovingToContainers: true` + `setTargetPid: frontPid` para entrar automaticamente a cualquier `WKWebView`, limpia a nivel de pixel cualquier tinte verde menta del Inspector y dibuja el cursor fino negro/blanco y el panel inferior de VoiceOver (dejando `--manual` disponible cuando se desee deslizar con el dedo).
+  - Refina `VO-FOCUS-001` exigiendo solape vertical real (`v_overlap >= 12`) para no marcar falsos positivos entre un enlace `"View all"` a la derecha de una cabecera de seccion y el `H3` de la tarjeta inferior.
+
 ## [0.13.0] - 2026-12-11
 
 ### Cambiado

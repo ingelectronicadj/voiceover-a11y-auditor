@@ -4,6 +4,82 @@ import Foundation
 import ObjectiveC
 import AppKit
 import Vision
+import AVFoundation
+import CoreMediaIO
+import CoreMedia
+import CoreVideo
+
+class PersistentUSBScreenGrabber: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
+    let session = AVCaptureSession()
+    let ciCtx = CIContext()
+    let lock = NSLock()
+    var latestBuffer: CVPixelBuffer? = nil
+    var isRunning = false
+
+    func start() -> Bool {
+        var prop = CMIOObjectPropertyAddress(
+            mSelector: CMIOObjectPropertySelector(kCMIOHardwarePropertyAllowScreenCaptureDevices),
+            mScope: CMIOObjectPropertyScope(kCMIOObjectPropertyScopeGlobal),
+            mElement: CMIOObjectPropertyElement(kCMIOObjectPropertyElementMain)
+        )
+        var allow: UInt32 = 1
+        CMIOObjectSetPropertyData(CMIOObjectID(kCMIOObjectSystemObject), &prop, 0, nil, 4, &allow)
+        for _ in 1...6 {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+            let devs = AVCaptureDevice.DiscoverySession(deviceTypes: [.external], mediaType: nil, position: .unspecified).devices
+            if let iphone = devs.first(where: { $0.localizedName.lowercased().contains("iphone") || $0.modelID.lowercased().contains("ios") }),
+               let inp = try? AVCaptureDeviceInput(device: iphone) {
+                session.sessionPreset = .high
+                if session.canAddInput(inp) { session.addInput(inp) }
+                let out = AVCaptureVideoDataOutput()
+                out.alwaysDiscardsLateVideoFrames = true
+                out.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)]
+                let q = DispatchQueue(label: "vo.bridge.usb")
+                out.setSampleBufferDelegate(self, queue: q)
+                if session.canAddOutput(out) { session.addOutput(out) }
+                session.startRunning()
+                let deadline = Date().addingTimeInterval(3.0)
+                while latestBuffer == nil && Date() < deadline {
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+                }
+                isRunning = (latestBuffer != nil)
+                return isRunning
+            }
+        }
+        return false
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        guard let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        lock.lock()
+        latestBuffer = pb
+        lock.unlock()
+    }
+
+    func saveSnapshot(to path: String) -> Bool {
+        lock.lock()
+        let pb = latestBuffer
+        lock.unlock()
+        guard let buf = pb else { return false }
+        let ci = CIImage(cvPixelBuffer: buf)
+        guard let cg = ciCtx.createCGImage(ci, from: ci.extent) else { return false }
+        let rep = NSBitmapImageRep(cgImage: cg)
+        if let png = rep.representation(using: .png, properties: [:]) {
+            try? png.write(to: URL(fileURLWithPath: path))
+            return true
+        }
+        return false
+    }
+
+    func stop() {
+        if session.isRunning {
+            session.stopRunning()
+        }
+        isRunning = false
+    }
+}
+
+let globalUSBGrabber = PersistentUSBScreenGrabber()
 
 func loadXcodeFrameworks(onlyWebInspector: Bool = false, includeWebInspector: Bool = false) {
     if onlyWebInspector {
@@ -113,6 +189,9 @@ func detectHighlightAndScreenSig(pngPath: String) -> ([Int]?, [Int], String, Boo
 
 func takeSimScreenshot(udid: String, path: String, isPhysical: Bool = false) {
     if isPhysical {
+        if globalUSBGrabber.isRunning && globalUSBGrabber.saveSnapshot(to: path) {
+            return
+        }
         let binDir = (CommandLine.arguments[0] as NSString).deletingLastPathComponent
         let usbBin = (binDir as NSString).appendingPathComponent("vo_usb_capture")
         if FileManager.default.isExecutableFile(atPath: usbBin) {
@@ -145,19 +224,52 @@ func drawAuthenticVoiceOverOverlay(pngPath: String, box: [Int]?, caption: String
     let w = srcCG.width
     let h = srcCG.height
     let cs = CGColorSpaceCreateDeviceRGB()
+    var pxData = [UInt8](repeating: 0, count: w * h * 4)
     guard let ctx = CGContext(
-        data: nil,
+        data: &pxData,
         width: w,
         height: h,
         bitsPerComponent: 8,
         bytesPerRow: w * 4,
         space: cs,
-        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
     ) else {
         return
     }
 
     ctx.draw(srcCG, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+    // Si el fotograma proviene de iPhone fisico (donde no se apaga enableHighlight para no perder foco DTX),
+    // neutralizar en memoria el tinte verde menta translucido sobre fondos claros dentro de `box`
+    if let b = box, b.count == 4 {
+        let xStart = max(0, b[0] - 4)
+        let xEnd = min(w - 1, b[2] + 4)
+        let yStart = max(0, b[1] - 4)
+        let yEnd = min(h - 1, b[3] + 4)
+        if xEnd > xStart && yEnd > yStart {
+            for py in yStart...yEnd {
+                let rowOff = py * w * 4
+                for px in xStart...xEnd {
+                    let i = rowOff + px * 4
+                    let r = Int(pxData[i])
+                    let g = Int(pxData[i + 1])
+                    let bl = Int(pxData[i + 2])
+                    if g >= 145 && r >= 110 && bl >= 115 && (g - r) >= 8 && (g - bl) >= 6 && abs(r - bl) <= 22 {
+                        if g >= 225 && r >= 210 && bl >= 215 {
+                            pxData[i] = 255
+                            pxData[i + 1] = 255
+                            pxData[i + 2] = 255
+                        } else {
+                            let lum = UInt8(min(255, max(r, bl)))
+                            pxData[i] = lum
+                            pxData[i + 1] = lum
+                            pxData[i + 2] = lum
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     NSGraphicsContext.saveGraphicsState()
     let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
@@ -165,7 +277,7 @@ func drawAuthenticVoiceOverOverlay(pngPath: String, box: [Int]?, caption: String
 
     // 1. Cursor autentico de iOS VoiceOver: contorno fino (~1.5 pt) negro redondeado con ribete blanco exterior/interior y centro transparente
     if let b = box, b.count == 4 {
-        let pad: CGFloat = 3.5
+        let pad: CGFloat = 0.0
         let rx = max(3.0, CGFloat(b[0]) - pad)
         let rw = min(CGFloat(w) - rx - 3.0, CGFloat(b[2] - b[0]) + pad * 2.0)
         let topY = max(3.0, CGFloat(b[1]) - pad)
@@ -175,19 +287,19 @@ func drawAuthenticVoiceOverOverlay(pngPath: String, box: [Int]?, caption: String
         let focusRect = CGRect(x: rx, y: cgY, width: max(18.0, rw), height: max(18.0, rh))
         let radius = min(13.0, min(focusRect.width, focusRect.height) * 0.24)
 
-        let outerWhite = NSBezierPath(roundedRect: focusRect.insetBy(dx: -2.5, dy: -2.5), xRadius: radius + 2.5, yRadius: radius + 2.5)
-        outerWhite.lineWidth = 2.0
-        NSColor(calibratedWhite: 1.0, alpha: 0.96).setStroke()
+        let outerWhite = NSBezierPath(roundedRect: focusRect.insetBy(dx: -3.0, dy: -3.0), xRadius: radius + 3.0, yRadius: radius + 3.0)
+        outerWhite.lineWidth = 2.5
+        NSColor(calibratedWhite: 1.0, alpha: 0.98).setStroke()
         outerWhite.stroke()
 
         let blackRing = NSBezierPath(roundedRect: focusRect, xRadius: radius, yRadius: radius)
-        blackRing.lineWidth = 4.5
-        NSColor(calibratedWhite: 0.04, alpha: 0.98).setStroke()
+        blackRing.lineWidth = 5.5
+        NSColor(calibratedWhite: 0.04, alpha: 0.99).setStroke()
         blackRing.stroke()
 
-        let innerWhite = NSBezierPath(roundedRect: focusRect.insetBy(dx: 2.5, dy: 2.5), xRadius: max(3.0, radius - 2.5), yRadius: max(3.0, radius - 2.5))
-        innerWhite.lineWidth = 1.5
-        NSColor(calibratedWhite: 1.0, alpha: 0.92).setStroke()
+        let innerWhite = NSBezierPath(roundedRect: focusRect.insetBy(dx: 3.0, dy: 3.0), xRadius: max(3.0, radius - 3.0), yRadius: max(3.0, radius - 3.0))
+        innerWhite.lineWidth = 2.0
+        NSColor(calibratedWhite: 1.0, alpha: 0.96).setStroke()
         innerWhite.stroke()
     }
 
@@ -247,6 +359,7 @@ class AuditDelegate: NSObject {
     var connected = false
     var lastFocus: NSObject? = nil
     var focusSeq = 0
+    var frontPid: Int32 = 0
     var issuesFound = [[String: Any]]()
     var auditDone = false
 
@@ -263,7 +376,9 @@ class AuditDelegate: NSObject {
     @objc(deviceAvailableApplicationsDidUpdate:)
     func deviceAvailableApplicationsDidUpdate(_ dev: AnyObject?) {}
     @objc(deviceFrontmostAppPidDidUpdate:frontmostAppPid:)
-    func deviceFrontmostAppPidDidUpdate(_ dev: AnyObject?, frontmostAppPid pid: Int32) {}
+    func deviceFrontmostAppPidDidUpdate(_ dev: AnyObject?, frontmostAppPid pid: Int32) {
+        frontPid = pid
+    }
     @objc(device:didUpdateAccessibilitySetting:)
     func device(_ dev: AnyObject?, didUpdateAccessibilitySetting s: AnyObject?) {}
     @objc(device:inspectorMonitoredEventTypeDidChange:)
@@ -355,8 +470,15 @@ func connectSimulatorDevice(udid: String, delegate: AuditDelegate, isPhysical: B
         RunLoop.current.run(until: Date().addingTimeInterval(0.2))
         let st = (sim.value(forKey: "connectionStatus") as? Int) ?? 0
         if st == 4 || delegate.connected {
-            RunLoop.current.run(until: Date().addingTimeInterval(isPhysical ? 0.9 : 0.4))
+            RunLoop.current.run(until: Date().addingTimeInterval(isPhysical ? 1.6 : 0.4))
             break
+        }
+    }
+    if isPhysical && delegate.frontPid > 0 {
+        typealias SetPidFn = @convention(c) (AnyObject, Selector, Int32) -> Void
+        let spSel = NSSelectorFromString("setTargetPid:")
+        if let imp = sim.method(for: spSel) {
+            unsafeBitCast(imp, to: SetPidFn.self)(sim, spSel, delegate.frontPid)
         }
     }
     return sim
@@ -366,6 +488,10 @@ func setInspectorOverlay(_ sim: NSObject, enabled: Bool) {
     typealias BoolFn = @convention(c) (AnyObject, Selector, Bool) -> Void
     typealias UIntFn = @convention(c) (AnyObject, Selector, UInt64) -> Void
     if enabled {
+        let drillSel = NSSelectorFromString("setAutoDrillIntoElements:")
+        if let dImp = sim.method(for: drillSel) {
+            unsafeBitCast(dImp, to: BoolFn.self)(sim, drillSel, true)
+        }
         let monSel = NSSelectorFromString("setInspectorMonitoredEventType:")
         if let mImp = sim.method(for: monSel) {
             unsafeBitCast(mImp, to: UIntFn.self)(sim, monSel, 2)
@@ -402,7 +528,7 @@ func moveFocus(_ sim: NSObject, direction: Int, allowContainers: Bool = false, a
     }
 }
 
-func fetchFocusDetails(_ sim: NSObject, focus: NSObject) -> [String: Any] {
+func fetchFocusDetails(_ sim: NSObject, focus: NSObject, isPhysical: Bool = false) -> [String: Any] {
     let caption = (focus.value(forKey: "captionText") as? String) ?? ""
     let spoken = (focus.value(forKey: "spokenDescription") as? String) ?? ""
     var details: [String: Any] = [
@@ -419,6 +545,21 @@ func fetchFocusDetails(_ sim: NSObject, focus: NSObject) -> [String: Any] {
         "hierarchy": "",
         "hasActivateAction": false
     ]
+    if isPhysical {
+        let src = !spoken.isEmpty ? spoken : caption
+        let parts = src.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        details["label"] = parts.first ?? src
+        let sLow = src.lowercased()
+        var tr = [String]()
+        if sLow.contains("header") || sLow.contains("cabecera") || sLow.contains("encabezado") { tr.append("Header") }
+        if sLow.contains("button") || sLow.contains("botón") { tr.append("Button"); details["hasActivateAction"] = true }
+        if sLow.contains("link") || sLow.contains("enlace") || sLow.contains("vínculo") { tr.append("Link"); details["hasActivateAction"] = true }
+        if sLow.contains("image") || sLow.contains("imagen") { tr.append("Image") }
+        if sLow.contains("tab") || sLow.contains("pestaña") { tr.append("Tab"); details["hasActivateAction"] = true }
+        if sLow.contains("selected") || sLow.contains("seleccionado") { tr.append("Selected") }
+        details["traits"] = tr
+        return details
+    }
     guard let el = focus.value(forKey: "element") as? NSObject,
           let secs = focus.value(forKey: "inspectorSections") as? [NSObject],
           let propCls = objc_getClass("XRCInspectorProperty") as? NSObject.Type else {
@@ -840,7 +981,7 @@ if cmd == "tap-element" {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.5))
             }
             guard let f = del.lastFocus else { continue }
-            let det = fetchFocusDetails(sim, focus: f)
+            let det = fetchFocusDetails(sim, focus: f, isPhysical: hasFlag("--physical"))
             let cap = (det["caption"] as? String) ?? ""
             let lbl = (det["label"] as? String) ?? ""
             let ident = (det["identifier"] as? String) ?? ""
@@ -873,6 +1014,11 @@ if cmd == "walk" {
     let imgDir = (outDir as NSString).appendingPathComponent("img")
     try? FileManager.default.createDirectory(atPath: imgDir, withIntermediateDirectories: true)
 
+    if isPhys {
+        _ = globalUSBGrabber.start()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+    }
+
     let del = AuditDelegate()
     guard let sim = connectSimulatorDevice(udid: udid, delegate: del, isPhysical: hasFlag("--physical")) else {
         fputs("ERROR: No se pudo conectar con XDMDeviceSIM (\(udid))\n", stderr)
@@ -882,11 +1028,11 @@ if cmd == "walk" {
     setInspectorOverlay(sim, enabled: true)
 
     // Posicionar deterministamente en el primer elemento (dir=5) o ultimo (dir=6)
-    moveFocus(sim, direction: backward ? 6 : 5)
-    RunLoop.current.run(until: Date().addingTimeInterval(isPhys ? 1.4 : max(0.65, delaySec)))
+    moveFocus(sim, direction: backward ? 6 : 5, allowContainers: isPhys, allowNonAX: false)
+    RunLoop.current.run(until: Date().addingTimeInterval(isPhys ? 1.2 : max(0.65, delaySec)))
     if del.lastFocus == nil {
-        moveFocus(sim, direction: backward ? 3 : 4)
-        RunLoop.current.run(until: Date().addingTimeInterval(isPhys ? 1.4 : max(0.65, delaySec)))
+        moveFocus(sim, direction: backward ? 3 : 4, allowContainers: isPhys, allowNonAX: false)
+        RunLoop.current.run(until: Date().addingTimeInterval(isPhys ? 1.2 : max(0.65, delaySec)))
     }
 
     var stepsOut = [[String: Any]]()
@@ -905,26 +1051,14 @@ if cmd == "walk" {
         stepNum += 1
         if idx > 1 {
             let prevSeq = del.focusSeq
-            moveFocus(sim, direction: backward ? 3 : 4)
-            let maxWait = isPhys ? max(2.4, delaySec) : max(0.45, delaySec)
+            moveFocus(sim, direction: backward ? 3 : 4, allowContainers: isPhys, allowNonAX: false)
+            let maxWait = isPhys ? max(1.8, delaySec) : max(0.45, delaySec)
             let waitDeadline = Date().addingTimeInterval(maxWait)
             while Date() < waitDeadline {
-                RunLoop.current.run(until: Date().addingTimeInterval(0.06))
+                RunLoop.current.run(until: Date().addingTimeInterval(0.05))
                 if del.focusSeq > prevSeq {
-                    RunLoop.current.run(until: Date().addingTimeInterval(isPhys ? 0.35 : 0.25))
+                    RunLoop.current.run(until: Date().addingTimeInterval(isPhys ? 0.30 : 0.25))
                     break
-                }
-            }
-            // En iPhone fisico, si tras 2.4s no salto al WKWebView con allowContainers=false, reintentar con allowContainers=true
-            if isPhys && del.focusSeq == prevSeq {
-                moveFocus(sim, direction: backward ? 3 : 4, allowContainers: true, allowNonAX: false)
-                let retryDeadline = Date().addingTimeInterval(1.8)
-                while Date() < retryDeadline {
-                    RunLoop.current.run(until: Date().addingTimeInterval(0.06))
-                    if del.focusSeq > prevSeq {
-                        RunLoop.current.run(until: Date().addingTimeInterval(0.35))
-                        break
-                    }
                 }
             }
         }
@@ -935,7 +1069,7 @@ if cmd == "walk" {
             continue
         }
 
-        let det = fetchFocusDetails(sim, focus: f)
+        let det = fetchFocusDetails(sim, focus: f, isPhysical: hasFlag("--physical"))
         let cap = ((det["caption"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let spk = ((det["spoken"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let lbl = ((det["label"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -954,17 +1088,12 @@ if cmd == "walk" {
         let pageTitle: String
         let isSkeleton: Bool
         if isPhys {
-            let tmpPhHl = (imgDir as NSString).appendingPathComponent("_hl_phys.png")
-            takeSimScreenshot(udid: "", path: tmpPhHl, isPhysical: true)
-            let detRes = detectHighlightAndScreenSig(pngPath: tmpPhHl)
+            takeSimScreenshot(udid: "", path: pngPath, isPhysical: true)
+            let detRes = detectHighlightAndScreenSig(pngPath: pngPath)
             box = detRes.0
             curScreenSig = detRes.1
             pageTitle = detRes.2
             isSkeleton = detRes.3
-            // En iPhone fisico no apagamos/encendemos enableHighlight entre pasos para no perder el cursor DTX;
-            // reutilizamos el frame Retina y pintamos encima el cursor negro/blanco y el panel inferior de VoiceOver.
-            try? FileManager.default.removeItem(atPath: pngPath)
-            try? FileManager.default.moveItem(atPath: tmpPhHl, toPath: pngPath)
         } else {
             let tmpHlPath = (imgDir as NSString).appendingPathComponent("_hl_probe.png")
             takeSimScreenshot(udid: udid, path: tmpHlPath, isPhysical: false)

@@ -432,8 +432,12 @@ def analyze_sequence_issues(steps):
                     prev_lbl.lower(),
                 )
             )
-            # Si ambos controles están en la misma fila horizontal (ej. barra inferior) pero el foco va de derecha a izquierda
-            if abs(cy1 - cy2) <= 45 and cy1 > 1600 and (b2[2] < b1[0] - 40) and not is_primary_first_pattern:
+            # Si ambos controles están en la misma fila horizontal real (con solape vertical, ej. barra inferior de botones)
+            # pero el foco va de derecha a izquierda
+            v_overlap = min(b1[3], b2[3]) - max(b1[1], b2[1])
+            cur_utt_low = (cur_s.get("utterance") or "").lower()
+            cur_is_heading = any(k in cur_utt_low for k in ("header", "cabecera", "encabezado", "heading"))
+            if v_overlap >= 12 and abs(cy1 - cy2) <= 36 and cy1 > 1600 and (b2[2] < b1[0] - 40) and not is_primary_first_pattern and not cur_is_heading:
                 cur_s.setdefault("seq_issues", []).append(
                     "Gestión de foco / Focus Return (WCAG 2.4.3): orden de foco invertido respecto al layout visual (enfoca primero «%s» a la derecha y luego «%s» a la izquierda)"
                     % (prev_lbl[:35], cur_lbl[:35])
