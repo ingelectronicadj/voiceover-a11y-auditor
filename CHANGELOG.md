@@ -2,6 +2,12 @@
 
 Todas las mejoras relevantes de la herramienta de auditoría lineal de accesibilidad con iOS VoiceOver y Xcode se registran en este archivo siguiendo [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/) y [Semantic Versioning](https://semver.org/lang/es/).
 
+## [0.12.4] - 2026-12-11
+
+### Corregido
+- **Activacion de navegacion multi-paso en `XDMDeviceEmbedded` para iPhone fisico (`vo_bridge.swift`)**:
+  - Invoca `didGetTargeted` al conectar y configura `setInspectorMonitoredEventType: 2` en `setInspectorOverlay`, habilitando el recorrido lineal completo con `inspectorMoveInDirection` sobre aplicaciones abiertas en el iPhone fisico por USB.
+
 ## [0.12.3] - 2026-12-11
 
 ### Corregido

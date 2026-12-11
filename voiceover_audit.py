@@ -415,7 +415,7 @@ def main():
                 login_flow(ios_client, cfg)
             except Exception as e:
                 print("      ERROR en login: %s" % e)
-        elif cfg.get("app_pkg") and not args.ipa:
+        elif cfg.get("app_pkg") and not args.ipa and not ios_client.is_physical:
             ios_client.ensure_app_foreground(cfg["app_pkg"])
 
         dev_slug = _slugify_device(env_info["name"], ios_client.os_version)

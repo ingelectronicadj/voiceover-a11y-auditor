@@ -42,7 +42,8 @@ func detectHighlightAndScreenSig(pngPath: String) -> ([Int]?, [Int], String, Boo
     var rowCounts = [Int: Int]()
     var colCounts = [Int: Int]()
     var greenPts = [(Int, Int)]()
-    for y in stride(from: 0, to: h, by: 2) {
+    let minHighlightY = Int(Double(h) * 0.055)
+    for y in stride(from: minHighlightY, to: h, by: 2) {
         let row = y * w * 4
         for x in stride(from: 0, to: w, by: 2) {
             let i = row + x * 4
@@ -346,12 +347,15 @@ func connectSimulatorDevice(udid: String, delegate: AuditDelegate, isPhysical: B
     sim.setValue(delegate, forKey: "delegate")
     sim.setValue(delegate, forKey: "applicationsDelegate")
     _ = mgr.perform(NSSelectorFromString("attemptConnectionToDevice:"), with: sim)
+    if isPhysical {
+        _ = sim.perform(NSSelectorFromString("didGetTargeted"))
+    }
     let connDeadline = Date().addingTimeInterval(4.0)
     while Date() < connDeadline {
         RunLoop.current.run(until: Date().addingTimeInterval(0.2))
         let st = (sim.value(forKey: "connectionStatus") as? Int) ?? 0
         if st == 4 || delegate.connected {
-            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+            RunLoop.current.run(until: Date().addingTimeInterval(isPhysical ? 0.9 : 0.4))
             break
         }
     }
@@ -360,6 +364,13 @@ func connectSimulatorDevice(udid: String, delegate: AuditDelegate, isPhysical: B
 
 func setInspectorOverlay(_ sim: NSObject, enabled: Bool) {
     typealias BoolFn = @convention(c) (AnyObject, Selector, Bool) -> Void
+    typealias UIntFn = @convention(c) (AnyObject, Selector, UInt64) -> Void
+    if enabled {
+        let monSel = NSSelectorFromString("setInspectorMonitoredEventType:")
+        if let mImp = sim.method(for: monSel) {
+            unsafeBitCast(mImp, to: UIntFn.self)(sim, monSel, 2)
+        }
+    }
     let order = enabled
         ? ["inspectorEnable:", "setInspectorShowVisuals:", "enableHighlight:"]
         : ["setInspectorShowVisuals:", "enableHighlight:", "inspectorEnable:"]
@@ -474,7 +485,7 @@ func fetchFocusDetails(_ sim: NSObject, focus: NSObject) -> [String: Any] {
             }
         }
     }
-    let waitUntil = Date().addingTimeInterval(0.75)
+    let waitUntil = Date().addingTimeInterval(1.5)
     while pending > 0 && Date() < waitUntil {
         RunLoop.current.run(until: Date().addingTimeInterval(0.04))
     }
@@ -621,12 +632,14 @@ func evaluateWKWebViewJS(udid: String, jsExpr: String, awaitPromise: Bool = fals
         return nil
     }
     let uNorm = udid.lowercased().replacingOccurrences(of: "-", with: "")
+    let isPhysReq = (udid == "physical") || (!udid.isEmpty && udid != "booted" && !udid.contains("-")) || udid.hasPrefix("0000")
     let target = targets.first(where: {
         let tId = (($0.value(forKey: "udid") as? String) ?? "").lowercased()
         return tId == udid.lowercased() || (!uNorm.isEmpty && tId.replacingOccurrences(of: "-", with: "") == uNorm)
     })
-        ?? (udid == "physical" ? targets.first(where: { !(($0.value(forKey: "isSimulator") as? Bool) ?? true) && (($0.value(forKey: "allApplications") as? [Any])?.isEmpty == false) }) : nil)
-        ?? targets.first(where: { (($0.value(forKey: "isSimulator") as? Bool) ?? false) && (($0.value(forKey: "allApplications") as? [Any])?.isEmpty == false) })
+        ?? (isPhysReq
+            ? targets.first(where: { !(($0.value(forKey: "isSimulator") as? Bool) ?? true) && (($0.value(forKey: "allApplications") as? [Any])?.isEmpty == false) })
+            : targets.first(where: { (($0.value(forKey: "isSimulator") as? Bool) ?? false) && (($0.value(forKey: "allApplications") as? [Any])?.isEmpty == false) }))
     guard let t = target,
           let apps = t.value(forKey: "allApplications") as? [NSObject] else {
         return nil
@@ -870,10 +883,10 @@ if cmd == "walk" {
 
     // Posicionar deterministamente en el primer elemento (dir=5) o ultimo (dir=6)
     moveFocus(sim, direction: backward ? 6 : 5)
-    RunLoop.current.run(until: Date().addingTimeInterval(max(0.65, delaySec)))
+    RunLoop.current.run(until: Date().addingTimeInterval(isPhys ? 1.4 : max(0.65, delaySec)))
     if del.lastFocus == nil {
         moveFocus(sim, direction: backward ? 3 : 4)
-        RunLoop.current.run(until: Date().addingTimeInterval(max(0.65, delaySec)))
+        RunLoop.current.run(until: Date().addingTimeInterval(isPhys ? 1.4 : max(0.65, delaySec)))
     }
 
     var stepsOut = [[String: Any]]()
@@ -893,12 +906,25 @@ if cmd == "walk" {
         if idx > 1 {
             let prevSeq = del.focusSeq
             moveFocus(sim, direction: backward ? 3 : 4)
-            let waitDeadline = Date().addingTimeInterval(max(0.45, delaySec))
+            let maxWait = isPhys ? max(2.4, delaySec) : max(0.45, delaySec)
+            let waitDeadline = Date().addingTimeInterval(maxWait)
             while Date() < waitDeadline {
-                RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+                RunLoop.current.run(until: Date().addingTimeInterval(0.06))
                 if del.focusSeq > prevSeq {
-                    RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+                    RunLoop.current.run(until: Date().addingTimeInterval(isPhys ? 0.35 : 0.25))
                     break
+                }
+            }
+            // En iPhone fisico, si tras 2.4s no salto al WKWebView con allowContainers=false, reintentar con allowContainers=true
+            if isPhys && del.focusSeq == prevSeq {
+                moveFocus(sim, direction: backward ? 3 : 4, allowContainers: true, allowNonAX: false)
+                let retryDeadline = Date().addingTimeInterval(1.8)
+                while Date() < retryDeadline {
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.06))
+                    if del.focusSeq > prevSeq {
+                        RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+                        break
+                    }
                 }
             }
         }
@@ -929,16 +955,16 @@ if cmd == "walk" {
         let isSkeleton: Bool
         if isPhys {
             let tmpPhHl = (imgDir as NSString).appendingPathComponent("_hl_phys.png")
-            takeSimScreenshot(udid: udid, path: tmpPhHl, isPhysical: true)
+            takeSimScreenshot(udid: "", path: tmpPhHl, isPhysical: true)
             let detRes = detectHighlightAndScreenSig(pngPath: tmpPhHl)
             box = detRes.0
             curScreenSig = detRes.1
             pageTitle = detRes.2
             isSkeleton = detRes.3
-            try? FileManager.default.removeItem(atPath: tmpPhHl)
-            setVisualHighlightOnly(sim, enabled: false)
-            takeSimScreenshot(udid: udid, path: pngPath, isPhysical: true)
-            setVisualHighlightOnly(sim, enabled: true)
+            // En iPhone fisico no apagamos/encendemos enableHighlight entre pasos para no perder el cursor DTX;
+            // reutilizamos el frame Retina y pintamos encima el cursor negro/blanco y el panel inferior de VoiceOver.
+            try? FileManager.default.removeItem(atPath: pngPath)
+            try? FileManager.default.moveItem(atPath: tmpPhHl, toPath: pngPath)
         } else {
             let tmpHlPath = (imgDir as NSString).appendingPathComponent("_hl_probe.png")
             takeSimScreenshot(udid: udid, path: tmpHlPath, isPhysical: false)
@@ -964,9 +990,7 @@ if cmd == "walk" {
         }
 
         let utt = !spk.isEmpty ? spk : cap
-        if !isPhys || box == nil {
-            drawAuthenticVoiceOverOverlay(pngPath: pngPath, box: box, caption: utt)
-        }
+        drawAuthenticVoiceOverOverlay(pngPath: pngPath, box: box, caption: utt)
         let boxKey = box != nil ? "\(box![0]),\(box![1]),\(box![2]),\(box![3])" : "nobox"
         let sigKey = "\(utt)|\(ident)|\(lbl)|\(boxKey)"
 
