@@ -1811,7 +1811,11 @@ def rebuild_report(ocr_bin, out_dir, view_info=None, cfg=None, enable_clips=True
             node["bounds"] = tuple(box)
         if node:
             visited.add(node_key(node))
-        lbl = effective_label(node, tree_nodes) if node else ""
+        if node and info.get("utterance"):
+            lbl_clean = info["utterance"].split(",")[0].strip()
+            node["text"] = lbl_clean
+            node["desc"] = info["utterance"]
+        lbl = (utt.split(",")[0].strip() if info.get("utterance") else "") or (effective_label(node, tree_nodes) if node else "")
         steps.append({
             "i": i,
             "png": p,
@@ -1827,11 +1831,13 @@ def rebuild_report(ocr_bin, out_dir, view_info=None, cfg=None, enable_clips=True
             "screen_change": bool(prev.get("screen_change", False)),
         })
         tag = " [SKELETON: %s]" % info["page_title"] if info["is_skeleton"] else ""
-        print("      %3d. %s%s" % (i, (utt or info["raw_caption"] or "")[:55], tag))
+        print("      %3d. %s%s" % (i, (utt or info["raw_caption"] or "")[:75], tag))
     meta = orig_meta or (
         "rebuild · dispositivo=n/d · pasos=%d · %s"
         % (len(steps), datetime.datetime.now().strftime("%Y-%m-%d %H:%M"))
     )
+    live_cand = os.path.join(out_dir, "video", "live_walk.mp4")
+    live_rel = "video/live_walk.mp4" if os.path.isfile(live_cand) else None
     return build_report(
         steps,
         tree_nodes,
@@ -1843,6 +1849,7 @@ def rebuild_report(ocr_bin, out_dir, view_info=None, cfg=None, enable_clips=True
         cfg=cfg,
         probes=saved_probes,
         enable_clips=enable_clips,
+        live_video_rel=live_rel,
     )
 
 

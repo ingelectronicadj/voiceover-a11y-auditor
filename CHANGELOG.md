@@ -2,6 +2,12 @@
 
 Todas las mejoras relevantes de la herramienta de auditoría lineal de accesibilidad con iOS VoiceOver y Xcode se registran en este archivo siguiendo [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/) y [Semantic Versioning](https://semver.org/lang/es/).
 
+## [0.13.3] - 2026-12-11
+
+### Corregido
+- **Recorte exacto de la franja inferior del Panel de subtitulos real de iOS 26 (`0..6.8%`) y preservacion de `live_walk.mp4` en `--rebuild` (`vo_usb_capture.swift`, `vo_audit/vision.py`, `vo_audit/report.py`)**:
+  - Acota el recorte OCR en iPhone fisico estrictamente al `6.8%` inferior (`y >= 0.932`), eliminando por completo la contaminacion de tarjetas blancas situadas justo encima de la barra negra de VoiceOver (`Buy cryptocurrencies, Button`, `seleccionado, My wallet, Tab`).
+
 ## [0.13.2] - 2026-12-11
 
 ### Añadido

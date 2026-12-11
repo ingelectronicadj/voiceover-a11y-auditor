@@ -165,8 +165,8 @@ class ContinuousVoiceOverWatcher: NSObject, AVCaptureVideoDataOutputSampleBuffer
         let ext = ciFull.extent
         guard ext.width > 100 && ext.height > 200 else { return }
 
-        // En CoreImage el origen (0,0) es bottom-left: la franja inferior 0..16% contiene el Caption Panel de iOS VoiceOver
-        let capRect = CGRect(x: 0, y: 0, width: ext.width, height: ext.height * 0.165)
+        // En CoreImage el origen (0,0) es bottom-left: la franja inferior 0..6.8% contiene exclusivamente el Caption Panel de iOS VoiceOver
+        let capRect = CGRect(x: 0, y: 0, width: ext.width, height: ext.height * 0.068)
         guard let capCG = ciCtx.createCGImage(ciFull.cropped(to: capRect), from: capRect) else { return }
 
         // Verificar que realmente existe el panel oscuro de subtitulos de VoiceOver (evita leer botones normales del footer si VoiceOver aun no esta encendido)
@@ -305,12 +305,12 @@ func hasDarkVoiceOverCaptionPanel(cg: CGImage) -> Bool {
             let i = (y * w + x) * 4
             let r = Int(buf[i]), g = Int(buf[i + 1]), b = Int(buf[i + 2])
             sampleCount += 1
-            if r <= 52 && g <= 52 && b <= 56 && abs(r - g) <= 10 && abs(g - b) <= 12 {
+            if r <= 88 && g <= 88 && b <= 95 && abs(r - g) <= 14 && abs(g - b) <= 16 {
                 darkCount += 1
             }
         }
     }
-    return sampleCount > 0 && Double(darkCount) / Double(sampleCount) >= 0.26
+    return sampleCount > 0 && Double(darkCount) / Double(sampleCount) >= 0.16
 }
 
 func detectRealVoiceOverCursorBox(cg: CGImage) -> [Int]? {

@@ -137,10 +137,10 @@ def ocr_step_info(ocr_bin, png_path, bar_y=None):
         if 0.05 <= cy <= 0.185:
             if len(txt.strip(" <xX•·")) >= 3:
                 hdr_lines.append((cy, x, txt))
-        elif 0.185 < cy < 0.855:
+        elif 0.185 < cy < 0.932:
             if len(txt.strip(" •·.,:")) >= 2:
                 body_lines.append((cy, txt))
-        elif 0.855 <= cy <= 0.99:
+        elif 0.932 <= cy <= 0.995:
             if len(txt.strip(" •·.,:")) >= 2:
                 cap_lines.append((round(cy, 2), x, txt))
     hdr_lines.sort()
