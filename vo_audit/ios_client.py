@@ -23,6 +23,8 @@ class IosClient:
         self.timeout = timeout
         self.device_name = ""
         self.os_version = ""
+        self.is_physical = False
+        self.devicectl_id = ""
         self._rec_proc = None
         self._rec_path = None
 
@@ -36,6 +38,57 @@ class IosClient:
             timeout=timeout or self.timeout,
         )
         return r.stdout if raw else r.stdout.decode("utf-8", "replace")
+
+    def _devicectl_json(self, sub_args, timeout=20):
+        with tempfile.NamedTemporaryFile("w+", suffix=".json", delete=False) as tf:
+            jpath = tf.name
+        try:
+            subprocess.run(
+                ["xcrun", "devicectl"] + list(sub_args) + ["--json-output", jpath],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+                timeout=timeout,
+            )
+            if os.path.isfile(jpath) and os.path.getsize(jpath) > 2:
+                with open(jpath, "r", encoding="utf-8") as fp:
+                    return json.load(fp)
+        except Exception:
+            pass
+        finally:
+            try:
+                os.remove(jpath)
+            except OSError:
+                pass
+        return {}
+
+    def list_physical_devices(self):
+        """Lista todos los iPhones/iPads fisicos emparejados o conectados por USB/Wi-Fi via `xcrun devicectl`."""
+        data = self._devicectl_json(["list", "devices"], timeout=15)
+        devs = (data.get("result") or {}).get("devices") or []
+        out = []
+        for d in devs:
+            hw = d.get("hardwareProperties") or {}
+            if hw.get("reality") != "physical":
+                continue
+            dp = d.get("deviceProperties") or {}
+            cp = d.get("connectionProperties") or {}
+            udid = hw.get("udid") or d.get("identifier") or ""
+            tunnel = cp.get("tunnelState") or "unavailable"
+            transport = cp.get("transportType") or ""
+            connected = tunnel in ("connected", "available") or transport in ("wired", "localNetwork")
+            out.append({
+                "name": dp.get("name") or hw.get("marketingName") or "iPhone",
+                "udid": udid,
+                "devicectl_id": d.get("identifier") or udid,
+                "model": hw.get("marketingName") or hw.get("productType") or "iPhone",
+                "ios_version": dp.get("osVersionNumber") or "?",
+                "state": "Connected" if connected else "Unavailable",
+                "transport": transport or ("USB/Wi-Fi" if connected else "offline"),
+                "is_physical": True,
+            })
+        out.sort(key=lambda x: (x["state"] == "Connected", x["ios_version"], x["name"]), reverse=True)
+        return out
 
     def list_simulators(self):
         """Devuelve la lista de simuladores iOS disponibles con nombre, udid, estado y version de iOS."""
@@ -59,9 +112,52 @@ class IosClient:
         out.sort(key=lambda x: (x["state"] == "Booted", x["ios_version"], x["name"]), reverse=True)
         return out
 
-    def ensure_simulator_running(self, sim_name_or_udid=None, boot_timeout=90):
-        """Asegura que el simulador objetivo este encendido (Booted) y resuelve su UDID real."""
+    def ensure_simulator_running(self, sim_name_or_udid=None, boot_timeout=90, require_physical=False):
+        """Resuelve el dispositivo iOS objetivo:
+        - Si `require_physical=True` (--real-device) o el target coincide con un iPhone fisico conectado:
+          selecciona el iPhone fisico por USB/Wi-Fi sin invocar simctl boot.
+        - En modo simulador: asegura que el simulador objetivo este encendido (Booted)."""
         target = (sim_name_or_udid or self.device or "booted").strip()
+        phys_devs = self.list_physical_devices()
+        conn_phys = [p for p in phys_devs if p["state"] == "Connected"]
+
+        matched_phys = None
+        if target.lower() not in ("booted", ""):
+            t_low = target.lower().replace("-", "")
+            for p in phys_devs:
+                if (
+                    p["udid"].lower().replace("-", "") == t_low
+                    or p["devicectl_id"].lower().replace("-", "") == t_low
+                    or p["name"].lower() == target.lower()
+                ):
+                    matched_phys = p
+                    break
+
+        if require_physical or matched_phys:
+            chosen_p = matched_phys or (conn_phys[0] if conn_phys else None)
+            if not chosen_p:
+                if phys_devs:
+                    names = ", ".join("%s (%s)" % (p["name"], p["udid"]) for p in phys_devs)
+                    raise RuntimeError(
+                        "iPhone fisico emparejado (%s) pero desconectado -> conectalo por cable USB, desbloquealo y pulsa 'Confiar en este ordenador'."
+                        % names
+                    )
+                raise RuntimeError(
+                    "No se detecto ningun iPhone fisico en Xcode (xcrun devicectl list devices). Conectalo por USB y habilita Modo Desarrollador."
+                )
+            if chosen_p["state"] != "Connected":
+                raise RuntimeError(
+                    "El iPhone fisico '%s' (%s) figura como desconectado -> conectalo por cable USB y desbloquea la pantalla."
+                    % (chosen_p["name"], chosen_p["udid"])
+                )
+            self.device = chosen_p["udid"]
+            self.devicectl_id = chosen_p["devicectl_id"]
+            self.device_name = "%s (%s)" % (chosen_p["name"], chosen_p["model"])
+            self.os_version = chosen_p["ios_version"]
+            self.is_physical = True
+            return self.device
+
+        self.is_physical = False
         sims = self.list_simulators()
         if not sims:
             raise RuntimeError("No se encontraron simuladores iOS disponibles en Xcode (xcrun simctl list).")
@@ -108,9 +204,17 @@ class IosClient:
         return self.device
 
     def preflight_check(self):
-        """Devuelve metadatos del simulador activo (UDID, modelo, version de iOS, locale)."""
+        """Devuelve metadatos del dispositivo iOS activo (UDID, modelo, version de iOS, locale)."""
         if not self.device_name or self.device == "booted":
             self.ensure_simulator_running()
+        if self.is_physical:
+            return {
+                "device": self.device,
+                "name": "%s [Physical iPhone]" % (self.device_name or "iPhone"),
+                "sdk": "iOS %s" % (self.os_version or "?"),
+                "locale": "device-native",
+                "is_physical": True,
+            }
         loc = self._simctl(["spawn", self.device, "defaults", "read", "Apple Global Domain", "AppleLocale"]).strip()
         if not loc or "does not exist" in loc:
             loc = "es_AR"
@@ -122,11 +226,13 @@ class IosClient:
             "name": sim_label,
             "sdk": "iOS %s" % (self.os_version or "?"),
             "locale": loc.replace("_", "-"),
+            "is_physical": False,
         }
 
     def ensure_locale(self, target_locale):
-        """Configura el idioma y region preferidos en el simulador iOS (ej. 'es-AR' o 'en-US')."""
-        if not target_locale:
+        """Configura el idioma y region preferidos en el simulador iOS (ej. 'es-AR' o 'en-US').
+        En un iPhone fisico no altera la configuracion global del telefono."""
+        if not target_locale or self.is_physical:
             return None
         lang = target_locale.replace("_", "-")
         apple_loc = target_locale.replace("-", "_")
@@ -135,7 +241,15 @@ class IosClient:
         return lang
 
     def list_installed_apps(self):
-        """Lista los bundleIdentifiers de las aplicaciones de usuario instaladas en el simulador."""
+        """Lista los bundleIdentifiers de las aplicaciones de usuario instaladas en el dispositivo o simulador."""
+        if self.is_physical:
+            data = self._devicectl_json(["device", "info", "apps", "--device", self.devicectl_id or self.device], timeout=25)
+            apps = ((data.get("result") or {}).get("apps") or [])
+            return sorted(set(
+                a.get("bundleIdentifier", "")
+                for a in apps
+                if a.get("bundleIdentifier") and not a.get("bundleIdentifier", "").startswith("com.apple.")
+            ))
         out = self._simctl(["listapps", self.device])
         # Extraer CFBundleIdentifier de aplicaciones User
         bundles = []
@@ -147,21 +261,55 @@ class IosClient:
         return sorted(set(bundles))
 
     def get_foreground_package(self):
-        """Detecta la app de usuario actualmente en ejecucion en el simulador."""
+        """Detecta la app de usuario actualmente en ejecucion en el dispositivo o simulador."""
         apps = self.list_installed_apps()
+        if self.is_physical:
+            return (apps[0], "UIApplication") if apps else ("", "")
         ps_out = self._simctl(["spawn", self.device, "launchctl", "list"])
         for bid in apps:
             if bid in ps_out:
                 return bid, "UIApplication"
         return (apps[0], "UIApplication") if apps else ("", "")
 
+    @staticmethod
+    def _extract_ipa_bundle_id(abs_path):
+        if abs_path.endswith(".app") and os.path.isdir(abs_path):
+            ip = os.path.join(abs_path, "Info.plist")
+            if os.path.isfile(ip):
+                with open(ip, "rb") as fp:
+                    return plistlib.load(fp).get("CFBundleIdentifier", "")
+            return ""
+        tmp_dir = tempfile.mkdtemp(prefix="vo_ipa_id_")
+        try:
+            subprocess.run(["unzip", "-q", abs_path, "Payload/*.app/Info.plist", "-d", tmp_dir], check=False, timeout=45)
+            plists = glob.glob(os.path.join(tmp_dir, "Payload", "*.app", "Info.plist"))
+            if plists:
+                with open(plists[0], "rb") as fp:
+                    return plistlib.load(fp).get("CFBundleIdentifier", "")
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        return ""
+
     def install_app_or_ipa(self, path):
-        """Instala un paquete .app o .ipa en el simulador iOS.
-        Si recibe un .ipa compilado para dispositivo fisico (PLATFORM_IOS arm64), parchea automaticamente
-        sus cabeceras Mach-O LC_BUILD_VERSION a IOSSIMULATOR con vtool y lo re-firma ad-hoc para correr en el Simulador."""
+        """Instala un paquete .app o .ipa:
+        - En un iPhone fisico (--real-device): instala el .ipa/.app firmado directamente con `xcrun devicectl device install app`
+          sin alterar su firma ni cabeceras Mach-O.
+        - En Xcode Simulator: parchea automaticamente cabeceras Mach-O LC_BUILD_VERSION a IOSSIMULATOR con vtool y re-firma ad-hoc."""
         abs_path = os.path.abspath(os.path.expanduser(path))
         if not os.path.exists(abs_path):
             raise RuntimeError("No se encontró el archivo o paquete: %s" % abs_path)
+
+        if self.is_physical:
+            bid = self._extract_ipa_bundle_id(abs_path)
+            target_id = self.devicectl_id or self.device
+            print("      [ipa fisico] instalando %s en iPhone fisico (%s)..." % (os.path.basename(abs_path), self.device_name or target_id))
+            subprocess.run(
+                ["xcrun", "devicectl", "device", "install", "app", "--device", target_id, abs_path],
+                check=True,
+                timeout=240,
+            )
+            print("      [ipa fisico] instalado correctamente -> bundleId: %s" % (bid or "ver --list-apps"))
+            return bid
 
         if abs_path in _PATCHED_IPA_CACHE:
             cached_dir, cached_bid = _PATCHED_IPA_CACHE[abs_path]
@@ -321,6 +469,15 @@ class IosClient:
     def ensure_app_foreground(self, bundle_id, relaunch=False):
         if not bundle_id:
             return
+        if self.is_physical:
+            target_id = self.devicectl_id or self.device
+            cmd = ["xcrun", "devicectl", "device", "process", "launch", "--device", target_id]
+            if relaunch:
+                cmd.append("--terminate-existing")
+            cmd.append(bundle_id)
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=30)
+            time.sleep(5.0)
+            return
         self.ensure_app_installed(bundle_id)
         if relaunch:
             self._simctl(["terminate", self.device, bundle_id], check=False)
@@ -328,12 +485,30 @@ class IosClient:
         self._simctl(["launch", self.device, bundle_id], check=False)
         time.sleep(6.0)
 
+    def ensure_usb_capture_binary(self):
+        src = os.path.join(SCRIPT_DIR, "vo_usb_capture.swift")
+        binpath = os.path.join(SCRIPT_DIR, "vo_usb_capture")
+        if not os.path.exists(src):
+            return None
+        if os.path.exists(binpath) and os.path.getmtime(binpath) >= os.path.getmtime(src):
+            return binpath
+        subprocess.run(["swiftc", "-O", src, "-o", binpath], check=True, capture_output=True, timeout=120)
+        return binpath
+
     def screencap_png(self, path):
+        if self.is_physical:
+            ubin = self.ensure_usb_capture_binary()
+            if ubin:
+                subprocess.run([ubin, "screenshot", "--out", path, "--udid", self.device], check=False, timeout=12)
+                if os.path.isfile(path) and os.path.getsize(path) > 256:
+                    return path
         self._simctl(["io", self.device, "screenshot", path], check=False)
         return path
 
     def start_screenrecord(self, local_path):
-        """Inicia `xcrun simctl io <udid> recordVideo --codec=h264 --force` en segundo plano."""
+        """Inicia grabacion en vivo H.264:
+        - En iPhone fisico USB: `vo_usb_capture record` (AVFoundation + CoreMediaIO, incluyendo VoiceOver real).
+        - En Simulator: `xcrun simctl io <udid> recordVideo --codec=h264 --force`."""
         self.stop_screenrecord()
         os.makedirs(os.path.dirname(os.path.abspath(local_path)), exist_ok=True)
         try:
@@ -341,7 +516,13 @@ class IosClient:
                 os.remove(local_path)
         except OSError:
             pass
-        cmd = ["xcrun", "simctl", "io", self.device, "recordVideo", "--codec=h264", "--force", local_path]
+        if self.is_physical:
+            ubin = self.ensure_usb_capture_binary()
+            if not ubin:
+                return False
+            cmd = [ubin, "record", "--out", local_path, "--udid", self.device]
+        else:
+            cmd = ["xcrun", "simctl", "io", self.device, "recordVideo", "--codec=h264", "--force", local_path]
         self._rec_path = local_path
         self._rec_proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return True
@@ -399,8 +580,10 @@ class IosClient:
             return {"ok": False}
 
     def run_bridge_walk(self, out_dir, max_steps=80, delay=0.75, backward=False, test_modals=False):
-        """Ejecuta el barrido lineal de VoiceOver via vo_bridge (XDMDeviceSIM + AXAuditInspectorFocus)."""
+        """Ejecuta el barrido lineal de VoiceOver via vo_bridge (iPhone fisico USB o Xcode Simulator)."""
         binpath = self.ensure_bridge_binary()
+        if self.is_physical:
+            self.ensure_usb_capture_binary()
         cmd = [
             binpath,
             "walk",
@@ -409,6 +592,8 @@ class IosClient:
             "--delay", str(float(delay)),
             "--out-dir", out_dir,
         ]
+        if self.is_physical:
+            cmd.append("--physical")
         if backward:
             cmd.append("--backward")
         if test_modals:

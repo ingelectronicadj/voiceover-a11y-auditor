@@ -148,7 +148,20 @@ def run_doctor(cfg, ios_client=None):
     else:
         warn("vo_ocr sin compilar y sin swiftc -> modo degradado")
 
-    print("\nSimulador iOS")
+    print("\nDispositivo iOS Fisico / Simulador")
+    phys_list = []
+    try:
+        from .ios_client import IosClient
+
+        phys_list = IosClient().list_physical_devices()
+    except Exception:
+        phys_list = []
+    for pd in phys_list:
+        if pd["state"] == "Connected":
+            ok("iPhone fisico conectado: %s (%s · iOS %s · %s)" % (pd["name"], pd["model"], pd["ios_version"], pd["udid"]))
+        else:
+            warn("iPhone fisico emparejado pero desconectado: %s (%s · %s)" % (pd["name"], pd["model"], pd["udid"]))
+
     booted = []
     try:
         out = _run(["xcrun", "simctl", "list", "devices", "available"], timeout=15)

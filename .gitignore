@@ -9,6 +9,7 @@ venv/
 vo_ocr
 vo_bridge
 vo_video
+vo_usb_capture
 
 # Configuraciones locales con credenciales o endpoints internos
 config.local.json

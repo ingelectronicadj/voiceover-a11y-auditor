@@ -110,7 +110,23 @@ func detectHighlightAndScreenSig(pngPath: String) -> ([Int]?, [Int], String, Boo
     return (box, sig, pageTitle, isSkeleton)
 }
 
-func takeSimScreenshot(udid: String, path: String) {
+func takeSimScreenshot(udid: String, path: String, isPhysical: Bool = false) {
+    if isPhysical {
+        let binDir = (CommandLine.arguments[0] as NSString).deletingLastPathComponent
+        let usbBin = (binDir as NSString).appendingPathComponent("vo_usb_capture")
+        if FileManager.default.isExecutableFile(atPath: usbBin) {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: usbBin)
+            p.arguments = ["screenshot", "--out", path, "--udid", udid]
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            try? p.run()
+            p.waitUntilExit()
+            if FileManager.default.fileExists(atPath: path) {
+                return
+            }
+        }
+    }
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
     p.arguments = ["simctl", "io", udid, "screenshot", path]
@@ -146,30 +162,30 @@ func drawAuthenticVoiceOverOverlay(pngPath: String, box: [Int]?, caption: String
     let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
     NSGraphicsContext.current = nsCtx
 
-    // 1. Cursor autentico de iOS VoiceOver: negro solido redondeado con ribete blanco exterior/interior y centro transparente
+    // 1. Cursor autentico de iOS VoiceOver: contorno fino (~1.5 pt) negro redondeado con ribete blanco exterior/interior y centro transparente
     if let b = box, b.count == 4 {
-        let pad: CGFloat = 6.0
-        let rx = max(4.0, CGFloat(b[0]) - pad)
-        let rw = min(CGFloat(w) - rx - 4.0, CGFloat(b[2] - b[0]) + pad * 2.0)
-        let topY = max(4.0, CGFloat(b[1]) - pad)
-        let rh = min(CGFloat(h) - topY - 4.0, CGFloat(b[3] - b[1]) + pad * 2.0)
+        let pad: CGFloat = 3.5
+        let rx = max(3.0, CGFloat(b[0]) - pad)
+        let rw = min(CGFloat(w) - rx - 3.0, CGFloat(b[2] - b[0]) + pad * 2.0)
+        let topY = max(3.0, CGFloat(b[1]) - pad)
+        let rh = min(CGFloat(h) - topY - 3.0, CGFloat(b[3] - b[1]) + pad * 2.0)
         // CoreGraphics tiene origen bottom-left
         let cgY = CGFloat(h) - topY - rh
-        let focusRect = CGRect(x: rx, y: cgY, width: max(20.0, rw), height: max(20.0, rh))
-        let radius = min(18.0, min(focusRect.width, focusRect.height) * 0.28)
+        let focusRect = CGRect(x: rx, y: cgY, width: max(18.0, rw), height: max(18.0, rh))
+        let radius = min(13.0, min(focusRect.width, focusRect.height) * 0.24)
 
-        let outerWhite = NSBezierPath(roundedRect: focusRect.insetBy(dx: -4.0, dy: -4.0), xRadius: radius + 4.0, yRadius: radius + 4.0)
-        outerWhite.lineWidth = 4.0
+        let outerWhite = NSBezierPath(roundedRect: focusRect.insetBy(dx: -2.5, dy: -2.5), xRadius: radius + 2.5, yRadius: radius + 2.5)
+        outerWhite.lineWidth = 2.0
         NSColor(calibratedWhite: 1.0, alpha: 0.96).setStroke()
         outerWhite.stroke()
 
         let blackRing = NSBezierPath(roundedRect: focusRect, xRadius: radius, yRadius: radius)
-        blackRing.lineWidth = 9.0
+        blackRing.lineWidth = 4.5
         NSColor(calibratedWhite: 0.04, alpha: 0.98).setStroke()
         blackRing.stroke()
 
-        let innerWhite = NSBezierPath(roundedRect: focusRect.insetBy(dx: 4.5, dy: 4.5), xRadius: max(4.0, radius - 4.0), yRadius: max(4.0, radius - 4.0))
-        innerWhite.lineWidth = 2.5
+        let innerWhite = NSBezierPath(roundedRect: focusRect.insetBy(dx: 2.5, dy: 2.5), xRadius: max(3.0, radius - 2.5), yRadius: max(3.0, radius - 2.5))
+        innerWhite.lineWidth = 1.5
         NSColor(calibratedWhite: 1.0, alpha: 0.92).setStroke()
         innerWhite.stroke()
     }
@@ -305,8 +321,16 @@ func connectSimulatorDevice(udid: String, delegate: AuditDelegate) -> NSObject? 
     while Date() < deadline {
         RunLoop.current.run(until: Date().addingTimeInterval(0.2))
         if let devs = mgr.perform(NSSelectorFromString("allDevices"))?.takeUnretainedValue() as? [NSObject] {
-            if let exact = devs.first(where: { (($0.value(forKey: "deviceIdentifier") as? String) ?? "").lowercased() == udid.lowercased() }) {
+            let uNorm = udid.lowercased().replacingOccurrences(of: "-", with: "")
+            if let exact = devs.first(where: {
+                let dId = (($0.value(forKey: "deviceIdentifier") as? String) ?? "").lowercased()
+                return dId == udid.lowercased() || dId.replacingOccurrences(of: "-", with: "") == uNorm
+            }) {
                 targetDev = exact
+                break
+            }
+            if udid == "physical", let phys = devs.first(where: { !String(describing: type(of: $0)).contains("SIM") }) {
+                targetDev = phys
                 break
             }
             if udid == "booted", let sim = devs.first(where: { String(describing: type(of: $0)).contains("SIM") }) {
@@ -593,7 +617,12 @@ func evaluateWKWebViewJS(udid: String, jsExpr: String, awaitPromise: Bool = fals
     guard let targets = mgr.perform(NSSelectorFromString("targets"))?.takeUnretainedValue() as? Set<NSObject> else {
         return nil
     }
-    let target = targets.first(where: { (($0.value(forKey: "udid") as? String) ?? "").lowercased() == udid.lowercased() })
+    let uNorm = udid.lowercased().replacingOccurrences(of: "-", with: "")
+    let target = targets.first(where: {
+        let tId = (($0.value(forKey: "udid") as? String) ?? "").lowercased()
+        return tId == udid.lowercased() || (!uNorm.isEmpty && tId.replacingOccurrences(of: "-", with: "") == uNorm)
+    })
+        ?? (udid == "physical" ? targets.first(where: { !(($0.value(forKey: "isSimulator") as? Bool) ?? true) && (($0.value(forKey: "allApplications") as? [Any])?.isEmpty == false) }) : nil)
         ?? targets.first(where: { (($0.value(forKey: "isSimulator") as? Bool) ?? false) && (($0.value(forKey: "allApplications") as? [Any])?.isEmpty == false) })
     guard let t = target,
           let apps = t.value(forKey: "allApplications") as? [NSObject] else {
@@ -818,6 +847,7 @@ if cmd == "tap-element" {
 if cmd == "walk" {
     loadXcodeFrameworks()
     let udid = argVal("--udid", default: "booted")
+    let isPhys = hasFlag("--physical")
     let maxSteps = Int(argVal("--steps", default: "80")) ?? 80
     let delaySec = Double(argVal("--delay", default: "0.75")) ?? 0.75
     let outDir = argVal("--out-dir", default: ".")
@@ -890,16 +920,31 @@ if cmd == "walk" {
 
         let pngName = String(format: "step_%03d.png", stepNum)
         let pngPath = (imgDir as NSString).appendingPathComponent(pngName)
-        let tmpHlPath = (imgDir as NSString).appendingPathComponent("_hl_probe.png")
-        takeSimScreenshot(udid: udid, path: tmpHlPath)
-
-        let (box, curScreenSig, pageTitle, isSkeleton) = detectHighlightAndScreenSig(pngPath: tmpHlPath)
-        try? FileManager.default.removeItem(atPath: tmpHlPath)
-
-        // Capturar frame limpio sin el tinte verde del Inspector y pintar cursor autentico de VoiceOver
-        setVisualHighlightOnly(sim, enabled: false)
-        takeSimScreenshot(udid: udid, path: pngPath)
-        setVisualHighlightOnly(sim, enabled: true)
+        let box: [Int]?
+        let curScreenSig: [Int]
+        let pageTitle: String
+        let isSkeleton: Bool
+        if isPhys {
+            takeSimScreenshot(udid: udid, path: pngPath, isPhysical: true)
+            let detRes = detectHighlightAndScreenSig(pngPath: pngPath)
+            box = detRes.0
+            curScreenSig = detRes.1
+            pageTitle = detRes.2
+            isSkeleton = detRes.3
+        } else {
+            let tmpHlPath = (imgDir as NSString).appendingPathComponent("_hl_probe.png")
+            takeSimScreenshot(udid: udid, path: tmpHlPath, isPhysical: false)
+            let detRes = detectHighlightAndScreenSig(pngPath: tmpHlPath)
+            box = detRes.0
+            curScreenSig = detRes.1
+            pageTitle = detRes.2
+            isSkeleton = detRes.3
+            try? FileManager.default.removeItem(atPath: tmpHlPath)
+            // Capturar frame limpio sin el tinte verde del Inspector y pintar cursor autentico de VoiceOver
+            setVisualHighlightOnly(sim, enabled: false)
+            takeSimScreenshot(udid: udid, path: pngPath, isPhysical: false)
+            setVisualHighlightOnly(sim, enabled: true)
+        }
 
         var screenChange = false
         if !prevScreenSig.isEmpty && curScreenSig.count == prevScreenSig.count {
@@ -911,7 +956,9 @@ if cmd == "walk" {
         }
 
         let utt = !spk.isEmpty ? spk : cap
-        drawAuthenticVoiceOverOverlay(pngPath: pngPath, box: box, caption: utt)
+        if !isPhys || box == nil {
+            drawAuthenticVoiceOverOverlay(pngPath: pngPath, box: box, caption: utt)
+        }
         let boxKey = box != nil ? "\(box![0]),\(box![1]),\(box![2]),\(box![3])" : "nobox"
         let sigKey = "\(utt)|\(ident)|\(lbl)|\(boxKey)"
 
@@ -1036,17 +1083,33 @@ if cmd == "walk" {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.8))
                 stepNum += 1
                 let mPng = (imgDir as NSString).appendingPathComponent(String(format: "step_%03d.png", stepNum))
-                let tmpMHl = (imgDir as NSString).appendingPathComponent("_hl_modal.png")
-                takeSimScreenshot(udid: udid, path: tmpMHl)
-                let (mBox, _, mTitle, mSkel) = detectHighlightAndScreenSig(pngPath: tmpMHl)
-                try? FileManager.default.removeItem(atPath: tmpMHl)
-                setVisualHighlightOnly(sim, enabled: false)
-                takeSimScreenshot(udid: udid, path: mPng)
-                setVisualHighlightOnly(sim, enabled: true)
+                let mBox: [Int]?
+                let mTitle: String
+                let mSkel: Bool
+                if isPhys {
+                    takeSimScreenshot(udid: udid, path: mPng, isPhysical: true)
+                    let detM = detectHighlightAndScreenSig(pngPath: mPng)
+                    mBox = detM.0
+                    mTitle = detM.2
+                    mSkel = detM.3
+                } else {
+                    let tmpMHl = (imgDir as NSString).appendingPathComponent("_hl_modal.png")
+                    takeSimScreenshot(udid: udid, path: tmpMHl, isPhysical: false)
+                    let detM = detectHighlightAndScreenSig(pngPath: tmpMHl)
+                    mBox = detM.0
+                    mTitle = detM.2
+                    mSkel = detM.3
+                    try? FileManager.default.removeItem(atPath: tmpMHl)
+                    setVisualHighlightOnly(sim, enabled: false)
+                    takeSimScreenshot(udid: udid, path: mPng, isPhysical: false)
+                    setVisualHighlightOnly(sim, enabled: true)
+                }
                 let mFocus = del.lastFocus
                 let mDet = mFocus != nil ? fetchFocusDetails(sim, focus: mFocus!) : [:]
                 let mUtt = (mDet["spoken"] as? String) ?? (mDet["caption"] as? String) ?? mTitle
-                drawAuthenticVoiceOverOverlay(pngPath: mPng, box: mBox, caption: mUtt)
+                if !isPhys || mBox == nil {
+                    drawAuthenticVoiceOverOverlay(pngPath: mPng, box: mBox, caption: mUtt)
+                }
                 stepsOut.append([
                     "i": stepNum,
                     "png": mPng,

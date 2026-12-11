@@ -180,8 +180,13 @@ def navigate_to_view(ios_client, cfg, view_spec):
 
 
 def _print_simulators(ios_client):
+    phys = ios_client.list_physical_devices()
+    print("Dispositivos iOS fisicos detectados en Xcode devicectl (%d):" % len(phys))
+    for idx, p in enumerate(phys, 1):
+        st = " [CONNECTED]" if p["state"] == "Connected" else " [UNAVAILABLE - conecta por USB]"
+        print("  %2d. %-28s | %-14s | iOS %-6s | %s%s" % (idx, p["name"], p["model"], p["ios_version"], p["udid"], st))
     sims = ios_client.list_simulators()
-    print("Simuladores iOS disponibles en Xcode (%d):" % len(sims))
+    print("\nSimuladores iOS disponibles en Xcode (%d):" % len(sims))
     for idx, s in enumerate(sims, 1):
         st = " [BOOTED]" if s["state"] == "Booted" else ""
         print("  %2d. %-28s | iOS %-6s | %s%s" % (idx, s["name"], s["ios_version"], s["udid"], st))
@@ -211,10 +216,12 @@ def main():
     ap.add_argument("--config", "-c", metavar="FILE", help="archivo JSON de configuración opcional")
     ap.add_argument("--check-bundle", action="store_true", help="consulta versions.json del CDN híbrido configurado en el perfil y muestra versión/fecha")
     ap.add_argument("--self-test", action="store_true", help="ejecuta autovalidación interna sin simulador y sale")
-    ap.add_argument("--doctor", action="store_true", help="verifica el entorno (macOS, Xcode/simctl, OCR, app, red) y sale")
-    ap.add_argument("--list-sims", action="store_true", help="lista todos los simuladores iOS disponibles en Xcode y sale")
-    ap.add_argument("--list-apps", action="store_true", help="lista las apps instaladas en el simulador activo y sale")
-    ap.add_argument("--ipa", metavar="IPA_OR_APP", help="instala un archivo .ipa (adaptándolo a Simulator en Apple Silicon) o .app en el simulador")
+    ap.add_argument("--doctor", action="store_true", help="verifica el entorno (macOS, iPhone fisico USB / Xcode simctl, OCR, app, red) y sale")
+    ap.add_argument("--list-devices", action="store_true", help="lista los iPhones fisicos (devicectl) y simuladores iOS disponibles en Xcode y sale")
+    ap.add_argument("--list-sims", action="store_true", help="alias de --list-devices")
+    ap.add_argument("--real-device", action="store_true", help="exige ejecutar sobre un iPhone fisico conectado por USB/Wi-Fi (instala .ipa directo con devicectl y captura video/pantalla real via CoreMediaIO/AVFoundation)")
+    ap.add_argument("--list-apps", action="store_true", help="lista las apps instaladas en el iPhone fisico o simulador activo y sale")
+    ap.add_argument("--ipa", metavar="IPA_OR_APP", help="instala un archivo .ipa (directo en iPhone fisico con devicectl, o adaptado a Simulator en Apple Silicon) o .app")
     ap.add_argument("--sync-bundle-dir", metavar="DIR", help="sincroniza una carpeta local de bundle híbrido en la app del simulador y la relanza antes de auditar")
     ap.add_argument("--view", action="append", metavar="VIEW_ID", help="ID(s) de vista declarada en config['views'] (repetible, coma o 'all')")
     ap.add_argument("--view-title", metavar="TITLE", help="título descriptivo de la vista para la cabecera y pestaña del reporte")
@@ -317,7 +324,7 @@ def main():
         return
 
     probe_client = IosClient(timeout=cfg["sim_timeout"])
-    if args.list_sims:
+    if args.list_sims or getattr(args, "list_devices", False):
         _print_simulators(probe_client)
         return
 
@@ -325,6 +332,8 @@ def main():
         device_targets = [d.strip() for d in args.devices.split(",") if d.strip()]
     elif args.device:
         device_targets = [args.device]
+    elif getattr(args, "real_device", False):
+        device_targets = ["physical"]
     elif cfg.get("device_matrix"):
         device_targets = list(cfg["device_matrix"])
     else:
@@ -361,7 +370,10 @@ def main():
 
     for dev_target in device_targets:
         ios_client = IosClient(device=dev_target, timeout=cfg["sim_timeout"])
-        ios_client.ensure_simulator_running(dev_target)
+        ios_client.ensure_simulator_running(
+            None if dev_target == "physical" else dev_target,
+            require_physical=getattr(args, "real_device", False) or (dev_target == "physical"),
+        )
         target_loc = args.locale or cfg.get("locale") or ""
         if target_loc:
             ios_client.ensure_locale(target_loc)
@@ -473,6 +485,12 @@ def main():
             ka_interval = cfg["keep_alive_sec"] if args.keep_alive is None else args.keep_alive
             ka_stop = start_keep_alive(cfg, ka_interval) if ka_interval and ka_interval > 0 else None
             live_video_rel = None
+            raw_usb_rec = None
+            if getattr(args, "record", False) and ios_client.is_physical:
+                live_dst = os.path.join(cur_out, "video", "live_walk.mp4")
+                if ios_client.start_screenrecord(live_dst):
+                    raw_usb_rec = live_dst
+                    print("      [record] grabando video en vivo del iPhone fisico por USB (CoreMediaIO / AVFoundation)...")
             try:
                 print("[1/2] Ejecutando barrido lineal de VoiceOver en %s (%s)..." % (env_info["name"], env_info["sdk"]))
                 steps, tree_nodes, visited = ios_client.run_bridge_walk(
@@ -483,11 +501,16 @@ def main():
                     test_modals=args.test_modals,
                 )
             finally:
+                if raw_usb_rec:
+                    saved_usb = ios_client.stop_screenrecord()
+                    if saved_usb:
+                        live_video_rel = os.path.relpath(saved_usb, cur_out)
+                        print("      [record] video real del iPhone fisico guardado -> %s" % saved_usb)
                 if ka_stop:
                     ka_stop.set()
                 ios_client.reset_overlay()
 
-            if getattr(args, "record", False) and steps:
+            if getattr(args, "record", False) and not live_video_rel and steps:
                 from vo_audit.video import generate_full_walk_video
 
                 live_video_rel = generate_full_walk_video(steps, cur_out, title=v_spec.get("title") or "VoiceOver Walk")

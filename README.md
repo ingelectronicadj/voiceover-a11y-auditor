@@ -1,8 +1,8 @@
-# VoiceOver Audit (`v0.9.0`)
+# VoiceOver Audit (`v0.12.0`)
 
 Herramienta de auditoría lineal de accesibilidad para **VoiceOver** en dos plataformas:
 
-- **`voiceover_audit.py` - iOS VoiceOver** sobre **Xcode / iOS Simulator** - equivalente a **NVDA Speech Viewer / Accessibility Inspector** para aplicaciones **nativas (`UIKit`, `SwiftUI`) e híbridas (`WKWebView`)**.
+- **`voiceover_audit.py` - iOS VoiceOver** sobre **iPhones físicos reales (USB / `xcrun devicectl`)** y **Xcode / iOS Simulator** - equivalente a **NVDA Speech Viewer / Accessibility Inspector** para aplicaciones **nativas (`UIKit`, `SwiftUI`) e híbridas (`WKWebView`)**.
 - **`vo_web.py` - VoiceOver de macOS + Google Chrome** para aplicaciones web de escritorio: navegación declarativa via CDP, sondeo del panel de caption durante la carga (anuncios de live regions) y barrido lineal con el cursor real de VoiceOver. Ver `docs/vo-web-macos.md`.
 
 Automatiza el recorrido lineal de foco de VoiceOver a través del motor nativo de Xcode (`AccessibilityAuditDeviceManager.framework` + `AccessibilityAudit.framework`), captura la imagen con el recuadro de foco y el anuncio hablado exacto (`captionText` / `spokenDescription`) de cada paso, adapta automáticamente paquetes `.ipa` de dispositivos físicos (`arm64`) para correr en el simulador en Macs con Apple Silicon, inspecciona en vivo el árbol DOM / ARIA e `IndexedDB` de `WKWebView` mediante **Safari Remote Web Inspector (`WebInspector.framework`)**, evalúa **16 reglas de accesibilidad (`VO-*`) mapeadas a los 86 criterios oficiales de WCAG 2.2 (A / AA / AAA)** y genera un reporte ejecutivo interactivo (`report.html` + `steps.json` + portada maestra `index.html`).
@@ -44,11 +44,14 @@ python3 voiceover_audit.py --self-test
 # 1b. Diagnosticar el entorno (macOS, Xcode/simctl, OCR, app, endpoints/VPN)
 python3 voiceover_audit.py --doctor --profile mi_app
 
-# 2. Listar todos los simuladores iOS disponibles en Xcode
-python3 voiceover_audit.py --list-sims
+# 2. Listar los iPhones físicos (devicectl) y simuladores iOS disponibles en Xcode
+python3 voiceover_audit.py --list-devices
 
-# 3. Instalar un archivo .ipa (o .app) y auditarlo en el simulador más reciente
-python3 voiceover_audit.py --ipa ~/Downloads/mi_app.ipa --device "iPhone 18 Pro" --out reportes/mi_vista
+# 3A. (iPhone físico conectado por USB): instalar el .ipa firmado directamente y auditar grabando vídeo real del dispositivo
+python3 voiceover_audit.py --real-device --ipa ~/Downloads/mi_app.ipa --record --out reportes/mi_vista_fisico
+
+# 3B. (Xcode Simulator): instalar un archivo .ipa (adaptándolo automáticamente a Apple Silicon) y auditarlo en el simulador
+python3 voiceover_audit.py --ipa ~/Downloads/mi_app.ipa --device "iPhone 18 Pro" --record --out reportes/mi_vista
 
 # 4. Ejecutar prueba comparativa entre el iPhone más actual y una versión anterior de iOS / viewport
 python3 voiceover_audit.py --devices "iPhone 18 Pro,iPhone XR" --view-title "Welcome - Multi-Viewport" --out reportes/comparativa_viewport --pack

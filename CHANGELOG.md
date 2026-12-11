@@ -2,6 +2,18 @@
 
 Todas las mejoras relevantes de la herramienta de auditoría lineal de accesibilidad con iOS VoiceOver y Xcode se registran en este archivo siguiendo [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/) y [Semantic Versioning](https://semver.org/lang/es/).
 
+## [0.12.0] - 2026-12-11
+
+### Añadido
+- **Soporte nativo completo para iPhones fisicos reales por USB/Wi-Fi (`vo_usb_capture.swift`, `vo_bridge.swift`, `vo_audit/ios_client.py`, `vo_audit/doctor.py`, `voiceover_audit.py`)**:
+  - Nuevos flags `--real-device` y `--list-devices`: descubre iPhones fisicos emparejados/conectados mediante `xcrun devicectl list devices --json-output`, instala `.ipa` firmados directamente en el dispositivo fisico (`xcrun devicectl device install app`) sin alterar Mach-O ni firmas, y lanza procesos con `xcrun devicectl device process launch`.
+  - Nuevo binario nativo `vo_usb_capture.swift` basado en `CoreMediaIO` (`kCMIOHardwarePropertyAllowScreenCaptureDevices`) + `AVFoundation` para capturar pantallas `.png` y grabar video H.264 `.mp4` en tiempo real directamente desde el iPhone fisico conectado por USB (conservando el cursor y el panel de subtitulos nativos de iOS VoiceOver).
+  - Enlace `XDMDeviceManager` + Safari Remote Web Inspector (`RWIManager`) compatible tanto con objetivos fisicos (`!isSimulator`) como con Xcode Simulator.
+
+### Mejorado
+- **Contorno de foco mas fino y fiel a iOS VoiceOver estandar (`vo_bridge.swift`)**:
+  - Reduce el grosor del anillo negro (`lineWidth` de `9.0` a `4.5` px ~ `1.5 pt` a `@3x`) y de los ribetes blancos (`2.0` / `1.5` px), igualando la proporcion visual del cursor estandar de iOS VoiceOver.
+
 ## [0.11.1] - 2026-12-11
 
 ### Corregido
